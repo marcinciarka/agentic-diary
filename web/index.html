@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Diary</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-today" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17M12 13.5v3.5M10.25 15.25h3.5"/></symbol>
+  <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11.5v6M9 14.5h6"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M12 10.5v6M9 13.5h6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+</svg>
+
+<section id="unlock-screen" class="unlock" hidden>
+  <form id="unlock-form" class="unlock-card" autocomplete="off">
+    <img src="/favicon.svg" alt="" class="unlock-logo" width="56" height="56">
+    <h1>Your diary is locked</h1>
+    <p class="unlock-help">Paste your diary key, or open the link printed by <code>diary serve</code> in your terminal.</p>
+    <label for="unlock-key">Diary key</label>
+    <input id="unlock-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="adk1-…" required>
+    <button type="submit" class="btn primary" id="unlock-submit">Unlock</button>
+    <p id="unlock-error" class="unlock-error" role="alert"></p>
+  </form>
+</section>
+
+<div id="app" class="app" hidden>
+  <header class="topbar">
+    <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Show folders" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
+    <a href="#/" class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>Diary</span></a>
+    <form id="search-form" class="search" role="search">
+      <label for="search-input" class="visually-hidden">Search the diary</label>
+      <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="search-input" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+    </form>
+    <nav class="actions" aria-label="Diary actions">
+      <button type="button" class="btn" id="today-btn" title="Open today's entry"><svg class="icon" aria-hidden="true"><use href="#i-today"/></svg><span class="label">Today</span></button>
+      <button type="button" class="btn" id="new-entry-btn" title="New entry"><svg class="icon" aria-hidden="true"><use href="#i-file-plus"/></svg><span class="label">New entry</span></button>
+      <button type="button" class="btn" id="new-folder-btn" title="New folder"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg><span class="label">New folder</span></button>
+      <button type="button" class="btn" id="upload-btn" title="Upload files"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span class="label">Upload</span></button>
+      <button type="button" class="btn" id="lock-btn" title="Lock the diary"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span class="label">Lock</span></button>
+    </nav>
+    <input type="file" id="upload-input" multiple hidden>
+  </header>
+  <aside id="sidebar" class="sidebar" aria-label="Folders">
+    <nav id="tree" class="tree"></nav>
+  </aside>
+  <button type="button" class="backdrop" id="backdrop" aria-label="Close folders" tabindex="-1"></button>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+
+<dialog id="dialog" class="dialog">
+  <form method="dialog" id="dialog-form">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-message"></p>
+    <label id="dialog-label" for="dialog-input" class="visually-hidden">Value</label>
+    <input id="dialog-input" type="text" autocomplete="off" spellcheck="false">
+    <p id="dialog-hint" class="dialog-hint"></p>
+    <div class="dialog-buttons" id="dialog-buttons"></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

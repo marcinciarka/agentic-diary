@@ -1,0 +1,908 @@
+// agentic-diary browser UI. No dependencies, no external requests.
+
+import { api, onUnauthorized } from './api.js';
+import { h, toast, clearToast, promptDialog, confirmDialog, choiceDialog, closeDialog,
+  formatDate, formatRelative, formatSize } from './dom.js';
+import { renderMarkdown } from './markdown.js';
+import { mountEditor } from './editor.js';
+import { basename, dirname, joinPath, stripExt, normalizePath, resolveRef, hashFor, fileUrl,
+  parseHash, fileKind, isEditable, guessMime, cleanUploadName } from './paths.js';
+
+const $ = (id) => document.getElementById(id);
+const SETTINGS = '.diary';
+const MAX_UPLOAD = 50 * 1024 * 1024;
+
+const state = {
+  entries: [],
+  byPath: new Map(),
+  children: new Map(),   // folder path -> {folders: [], files: []}
+  config: {},
+  expanded: new Set(),   // expanded folders (memory only)
+  route: { type: 'recent' },
+  editor: null,
+  renderToken: 0,
+  resumeEditor: false,
+  currentHash: '',
+  searchAbort: null,
+};
+
+// ---------------------------------------------------------------------------
+// Session
+
+async function boot() {
+  wireUi();
+  onUnauthorized(handleUnauthorized);
+  let s = { authenticated: false, unlocked: false };
+  try { s = await api.session(); } catch { /* treated as locked */ }
+  if (s.authenticated && s.unlocked) await enterApp();
+  else showUnlock();
+}
+
+function showUnlock(message = '') {
+  closeDialog();
+  closeDrawer();
+  $('app').hidden = true;
+  $('unlock-screen').hidden = false;
+  $('unlock-error').textContent = message;
+  document.title = 'Diary (locked)';
+  $('unlock-key').focus();
+}
+
+async function submitUnlock(e) {
+  e.preventDefault();
+  const input = $('unlock-key');
+  const key = input.value.trim();
+  input.value = '';   // never keep the key around
+  if (!key) return;
+  const btn = $('unlock-submit');
+  btn.disabled = true;
+  $('unlock-error').textContent = '';
+  try {
+    await api.unlock(key);
+    await enterApp();
+  } catch (err) {
+    $('unlock-error').textContent = err.status === 401 ? 'That key did not unlock the diary.' : err.message;
+    input.focus();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function enterApp() {
+  $('unlock-screen').hidden = true;
+  $('app').hidden = false;
+  $('unlock-error').textContent = '';
+  try {
+    await loadTree();
+  } catch (e) {
+    if (e.status !== 401) toast('Could not load the diary: ' + e.message, 'error');
+    return;
+  }
+  if (state.resumeEditor && state.editor) {
+    state.resumeEditor = false;
+    renderTree();
+    toast('Unlocked. Your unsaved changes are still here — save again.');
+    state.editor.focus();
+    return;
+  }
+  state.resumeEditor = false;
+  state.currentHash = location.hash;
+  await render();
+}
+
+function handleUnauthorized() {
+  if ($('app').hidden) return;
+  // Keep a dirty editor alive so an expired session does not lose writing.
+  if (state.editor && state.editor.isDirty()) {
+    state.resumeEditor = true;
+  } else {
+    wipe({ keepHash: true });
+  }
+  showUnlock('Your session ended. Unlock to continue.');
+}
+
+/** Forget everything decrypted that we hold in memory. */
+function wipe({ keepHash = false } = {}) {
+  if (state.editor) { state.editor.destroy(); state.editor = null; }
+  if (state.searchAbort) state.searchAbort.abort();
+  state.entries = [];
+  state.byPath = new Map();
+  state.children = new Map();
+  state.config = {};
+  state.expanded.clear();
+  state.resumeEditor = false;
+  state.renderToken++;
+  $('main').replaceChildren();
+  $('tree').replaceChildren();
+  $('search-input').value = '';
+  clearToast();
+  if (!keepHash) history.replaceState(null, '', location.pathname);
+  state.currentHash = keepHash ? location.hash : '';
+}
+
+async function lock() {
+  if (state.editor && state.editor.isDirty() &&
+      !(await confirmDialog('Lock with unsaved changes?', 'Your unsaved edits will be lost.', { okLabel: 'Discard and lock', danger: true }))) return;
+  try { await api.lock(); } catch (e) { if (e.status !== 401) { toast('Could not lock: ' + e.message, 'error'); return; } }
+  wipe();
+  showUnlock();
+}
+
+// ---------------------------------------------------------------------------
+// Tree data
+
+async function loadTree() {
+  const data = await api.tree();
+  setTree(data.entries || [], data.config || {});
+}
+
+function setTree(entries, config) {
+  state.config = config;
+  const byPath = new Map();
+  for (const e of entries) {
+    const path = String(e.path || '').replace(/^\/+|\/+$/g, '');
+    if (!path) continue;
+    byPath.set(path, { ...e, path });
+  }
+  // Make sure every ancestor folder exists.
+  for (const path of [...byPath.keys()]) {
+    let d = dirname(path);
+    while (d && !byPath.has(d)) {
+      byPath.set(d, { path: d, kind: 'folder' });
+      d = dirname(d);
+    }
+  }
+  const children = new Map([['', { folders: [], files: [] }]]);
+  for (const e of byPath.values()) if (e.kind === 'folder') children.set(e.path, { folders: [], files: [] });
+  for (const e of byPath.values()) {
+    const parent = children.get(dirname(e.path));
+    if (!parent) continue;
+    (e.kind === 'folder' ? parent.folders : parent.files).push(e.path);
+  }
+  const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const byName = (a, b) => coll.compare(basename(a), basename(b));
+  for (const [folder, c] of children) {
+    c.files.sort(byName);
+    c.folders.sort((a, b) => {
+      if (folder === '' && (a === SETTINGS || b === SETTINGS)) return a === SETTINGS ? 1 : -1;
+      return byName(a, b);
+    });
+  }
+  state.entries = [...byPath.values()];
+  state.byPath = byPath;
+  state.children = children;
+}
+
+function isFolder(path) {
+  const e = state.byPath.get(path);
+  return !!e && e.kind === 'folder';
+}
+
+function displayName(path) {
+  const b = basename(path);
+  return fileKind(path, state.byPath.get(path)?.mime) === 'markdown' ? stripExt(b) : b;
+}
+
+function currentFolder() {
+  const r = state.route;
+  if (r.type === 'folder') return r.path;
+  if (r.type === 'file') return dirname(r.path);
+  return '';
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar tree
+
+function renderTree() {
+  const nav = $('tree');
+  const scroll = $('sidebar').scrollTop;
+  const root = state.children.get('');
+  if (!root || (!root.folders.length && !root.files.length)) {
+    nav.replaceChildren(h('p', { class: 'tree-empty', text: 'No entries yet.' }));
+    return;
+  }
+  nav.replaceChildren(buildTreeList(''));
+  $('sidebar').scrollTop = scroll;
+}
+
+function activePath() {
+  const r = state.route;
+  return r.type === 'file' || r.type === 'folder' ? r.path : null;
+}
+
+function buildTreeList(folder) {
+  const c = state.children.get(folder) || { folders: [], files: [] };
+  const ul = h('ul', { class: 'tree-list' });
+  const active = activePath();
+  for (const p of c.folders) {
+    const open = state.expanded.has(p);
+    const settings = p === SETTINGS;
+    const toggle = h('button', {
+      type: 'button', class: 'tree-toggle', 'aria-expanded': String(open),
+      'aria-label': (open ? 'Collapse ' : 'Expand ') + basename(p),
+    });
+    toggle.append(chevron());
+    toggle.addEventListener('click', () => {
+      if (state.expanded.has(p)) state.expanded.delete(p); else state.expanded.add(p);
+      renderTree();
+      document.querySelector(`.tree-toggle[data-path="${CSS.escape(p)}"]`)?.focus();
+    });
+    toggle.dataset.path = p;
+    const link = h('a', {
+      href: hashFor(p, true),
+      class: 'tree-link folder' + (settings ? ' settings' : ''),
+      'aria-current': active === p ? 'page' : null,
+      text: settings ? '⚙ .diary (settings)' : basename(p),
+    });
+    const li = h('li', { class: settings ? 'tree-settings' : null },
+      h('div', { class: 'tree-row' + (active === p ? ' active' : '') }, toggle, link));
+    if (open) li.append(buildTreeList(p));
+    ul.append(li);
+  }
+  for (const p of c.files) {
+    const kind = fileKind(p, state.byPath.get(p)?.mime);
+    ul.append(h('li', null, h('div', { class: 'tree-row' + (active === p ? ' active' : '') },
+      h('span', { class: 'tree-spacer', 'aria-hidden': 'true' }),
+      h('a', {
+        href: hashFor(p),
+        class: 'tree-link file kind-' + kind,
+        'aria-current': active === p ? 'page' : null,
+        title: basename(p),
+        text: displayName(p),
+      }))));
+  }
+  return ul;
+}
+
+function chevron() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'icon chevron');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-chevron');
+  svg.append(use);
+  return svg;
+}
+
+function expandTo(path) {
+  let d = isFolder(path) ? path : dirname(path);
+  while (d) { state.expanded.add(d); d = dirname(d); }
+}
+
+// ---------------------------------------------------------------------------
+// Routing
+
+function navigate(hash) {
+  if (location.hash === hash || (hash === '#/' && location.hash === '')) render();
+  else location.hash = hash;
+}
+
+async function onHashChange() {
+  const next = location.hash;
+  if (state.editor && state.editor.isDirty()) {
+    const target = next;
+    history.replaceState(null, '', state.currentHash || '#/');
+    const ok = await confirmDialog('Leave without saving?', 'You have unsaved changes in this entry.', { okLabel: 'Discard changes', danger: true });
+    if (!ok) return;
+    state.editor.markClean();
+    history.pushState(null, '', target);
+  }
+  state.currentHash = location.hash;
+  render();
+}
+
+async function render() {
+  const token = ++state.renderToken;
+  closeDrawer();
+  if (state.editor) { state.editor.destroy(); state.editor = null; }
+  if (state.searchAbort && parseHash(location.hash).type !== 'search') state.searchAbort.abort();
+  const route = parseHash(location.hash);
+  state.route = route;
+  if (route.type === 'file' || route.type === 'folder') expandTo(route.path);
+  renderTree();
+  const main = $('main');
+  try {
+    if (route.type === 'recent') renderRecent(main);
+    else if (route.type === 'search') await renderSearch(main, route.q, token);
+    else if (route.type === 'folder') renderFolder(main, route.path);
+    else if (route.edit) await renderEditor(main, route.path, token);
+    else await renderFile(main, route.path, token);
+  } catch (e) {
+    if (token !== state.renderToken || e.status === 401) return;
+    main.replaceChildren(h('section', { class: 'view' },
+      h('h1', { class: 'view-title', text: e.status === 404 ? 'Not found' : 'Something went wrong' }),
+      h('p', { class: 'muted', text: e.status === 404 ? 'This file or folder does not exist (any more).' : e.message }),
+      h('p', null, h('a', { href: '#/', text: 'Back to recent entries' }))));
+  }
+  if (token === state.renderToken && !(route.type === 'file' && route.edit)) {
+    main.scrollTop = 0;
+  }
+}
+
+function setTitle(t) {
+  document.title = t ? t + ' · Diary' : 'Diary';
+}
+
+// ---------------------------------------------------------------------------
+// Views
+
+function breadcrumb(path, { isFolder: folder = false } = {}) {
+  const nav = h('nav', { class: 'breadcrumb', 'aria-label': 'Location' });
+  const ol = h('ol');
+  ol.append(h('li', null, h('a', { href: '#/', text: 'Diary' })));
+  const segs = path ? path.split('/') : [];
+  let acc = '';
+  segs.forEach((s, i) => {
+    acc = acc ? acc + '/' + s : s;
+    const last = i === segs.length - 1;
+    const label = acc === SETTINGS ? '⚙ .diary' : s;
+    if (last) ol.append(h('li', { 'aria-current': 'page' }, h('span', { text: label })));
+    else ol.append(h('li', null, h('a', { href: hashFor(acc, true), text: label })));
+  });
+  if (!folder && !segs.length) return nav;
+  nav.append(ol);
+  return nav;
+}
+
+function renderRecent(main) {
+  setTitle('');
+  const files = state.entries
+    .filter((e) => e.kind === 'file' && !e.path.startsWith(SETTINGS + '/') && fileKind(e.path, e.mime) === 'markdown')
+    .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))
+    .slice(0, 30);
+  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: 'Recent entries' }));
+  if (!files.length) {
+    view.append(h('div', { class: 'empty' },
+      h('p', { text: 'Your diary is empty.' }),
+      h('p', { class: 'muted', text: 'Press “Today” to write your first entry.' })));
+  } else {
+    view.append(h('ul', { class: 'entry-list' }, files.map((e) => entryItem(e, true))));
+  }
+  main.replaceChildren(view);
+}
+
+function entryItem(e, showFolder) {
+  const folder = dirname(e.path);
+  return h('li', null, h('a', { href: hashFor(e.path), class: 'entry-link' },
+    h('span', { class: 'entry-name', text: displayName(e.path) }),
+    h('span', { class: 'entry-meta' },
+      showFolder && folder ? h('span', { class: 'entry-folder', text: folder }) : null,
+      h('span', { class: 'entry-date', text: e.updated ? formatRelative(e.updated) : formatSize(e.size) }))));
+}
+
+function actionButton(label, onClick, extra = '') {
+  const b = h('button', { type: 'button', class: 'btn small' + (extra ? ' ' + extra : ''), text: label });
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function renderFolder(main, path) {
+  const c = state.children.get(path);
+  if (!c) {
+    const err = new Error('not found');
+    err.status = 404;
+    throw err;
+  }
+  setTitle(basename(path));
+  const images = c.files.filter((p) => fileKind(p, state.byPath.get(p)?.mime) === 'image');
+  const others = c.files.filter((p) => !images.includes(p));
+  const view = h('section', { class: 'view' },
+    breadcrumb(path, { isFolder: true }),
+    h('div', { class: 'view-head' },
+      h('h1', { class: 'view-title', text: path === SETTINGS ? '⚙ Settings (.diary)' : basename(path) }),
+      h('div', { class: 'view-actions' },
+        actionButton('New entry here', () => newEntry(path)),
+        actionButton('Upload here', () => pickUpload(path)),
+        actionButton('Rename / move', () => moveItem(path, true)),
+        actionButton('Delete', () => deleteItem(path, true), 'danger-text'))));
+  if (path === SETTINGS) {
+    view.append(h('p', { class: 'muted intro', text: 'Settings for your diary. instructions.md holds your personal instructions for the AI agent; config.json holds diary settings.' }));
+  }
+  if (!c.folders.length && !c.files.length) {
+    view.append(h('p', { class: 'empty muted', text: 'This folder is empty.' }));
+  }
+  if (c.folders.length) {
+    view.append(h('h2', { class: 'section-title', text: 'Folders' }),
+      h('ul', { class: 'folder-list' }, c.folders.map((p) => h('li', null,
+        h('a', { href: hashFor(p, true), class: 'folder-link' },
+          h('span', { class: 'folder-glyph', 'aria-hidden': 'true' }),
+          h('span', { text: basename(p) }),
+          h('span', { class: 'entry-date', text: countLabel(p) }))))));
+  }
+  if (others.length) {
+    view.append(h('h2', { class: 'section-title', text: 'Entries & files' }),
+      h('ul', { class: 'entry-list' }, others.map((p) => entryItem(state.byPath.get(p), false))));
+  }
+  if (images.length) {
+    view.append(h('h2', { class: 'section-title', text: 'Images' }),
+      h('ul', { class: 'thumbs' }, images.map((p) => h('li', null,
+        h('a', { href: hashFor(p), class: 'thumb' },
+          h('img', { src: fileUrl(p), alt: '', loading: 'lazy', decoding: 'async' }),
+          h('span', { class: 'thumb-name', text: basename(p) }))))));
+  }
+  main.replaceChildren(view);
+}
+
+function countLabel(folder) {
+  const c = state.children.get(folder);
+  if (!c) return '';
+  const n = c.folders.length + c.files.length;
+  return n === 1 ? '1 item' : n + ' items';
+}
+
+function fileHeader(path, entry, kind, extraActions = []) {
+  const meta = [];
+  if (entry && entry.updated) meta.push('Updated ' + formatDate(entry.updated, true));
+  if (entry && Number.isFinite(entry.size) && kind !== 'markdown') meta.push(formatSize(entry.size));
+  return h('header', { class: 'file-head' },
+    breadcrumb(path),
+    h('div', { class: 'file-head-row' },
+      h('p', { class: 'file-meta', text: meta.join(' · ') }),
+      h('div', { class: 'view-actions' },
+        extraActions,
+        actionButton('Rename / move', () => moveItem(path, false)),
+        actionButton('Delete', () => deleteItem(path, false), 'danger-text'))));
+}
+
+function linkResolvers(path) {
+  const folder = dirname(path);
+  return {
+    resolveLink(url) {
+      const m = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+      if (m) {
+        const scheme = m[1].toLowerCase();
+        if (scheme === 'http' || scheme === 'https') return { href: url, external: true };
+        if (scheme === 'mailto') return { href: url, external: false };
+        return null;
+      }
+      if (url.startsWith('#')) return null; // in-page anchors have no meaning with hash routing
+      const t = resolveRef(folder, url);
+      if (!t) return null;
+      const folderTarget = t.folder || isFolder(t.path);
+      return { href: hashFor(t.path, folderTarget), external: false };
+    },
+    resolveImage(url) {
+      const t = resolveRef(folder, url);
+      return t && t.path && !t.folder ? fileUrl(t.path) : null;
+    },
+  };
+}
+
+async function fetchText(path) {
+  const res = await api.readFile(path);
+  return { text: await res.text(), rev: res.headers.get('X-Diary-Rev'), type: res.headers.get('Content-Type') || '' };
+}
+
+async function renderFile(main, path, token) {
+  const entry = state.byPath.get(path);
+  if (entry && entry.kind === 'folder') { navigate(hashFor(path, true)); return; }
+  const kind = fileKind(path, entry?.mime);
+  setTitle(displayName(path));
+  const editBtn = isEditable(kind) ? actionButton('Edit', () => navigate(hashFor(path) + '?edit'), 'primary') : null;
+  const header = fileHeader(path, entry, kind, editBtn ? [editBtn] : []);
+  const view = h('article', { class: 'view file-view kind-' + kind });
+
+  if (kind === 'image') {
+    const img = h('img', { src: fileUrl(path), alt: basename(path), class: 'image-full' });
+    img.addEventListener('error', () => img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' })));
+    view.append(header, h('figure', { class: 'image-figure' }, h('a', { href: fileUrl(path), target: '_blank', rel: 'noopener', title: 'Open full size' }, img),
+      h('figcaption', { text: basename(path) })));
+    main.replaceChildren(view);
+    return;
+  }
+  if (kind === 'other') {
+    view.append(header, h('div', { class: 'download-card' },
+      h('p', { text: 'This file cannot be shown here.' }),
+      h('a', { href: fileUrl(path), download: basename(path), class: 'btn primary', text: 'Download ' + basename(path) })));
+    main.replaceChildren(view);
+    return;
+  }
+
+  main.replaceChildren(h('div', { class: 'view loading', 'aria-busy': 'true' }, header));
+  const { text } = await fetchText(path);
+  if (token !== state.renderToken) return;
+  if (kind === 'markdown') {
+    const body = h('div', { class: 'markdown' });
+    body.innerHTML = renderMarkdown(text, linkResolvers(path)); // escape-first renderer output only
+    for (const img of body.querySelectorAll('img')) {
+      img.addEventListener('error', () => img.classList.add('broken'), { once: true });
+    }
+    if (!text.trim()) body.append(h('p', { class: 'muted', text: 'This entry is empty.' }));
+    view.append(header, body);
+  } else if (kind === 'json') {
+    let pretty = text;
+    try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch { /* show as-is */ }
+    view.append(header, h('pre', { class: 'plain', text: pretty }));
+  } else {
+    view.append(header, h('pre', { class: 'plain', text }));
+  }
+  main.replaceChildren(view);
+}
+
+async function renderEditor(main, path, token) {
+  const entry = state.byPath.get(path);
+  const kind = fileKind(path, entry?.mime);
+  if (!isEditable(kind)) { navigate(hashFor(path)); return; }
+  setTitle('Editing ' + displayName(path));
+  main.replaceChildren(h('div', { class: 'view loading', 'aria-busy': 'true' }, breadcrumb(path)));
+  const { text, rev, type } = await fetchText(path);
+  if (token !== state.renderToken) return;
+  const contentType = kind === 'markdown' ? 'text/markdown; charset=utf-8'
+    : kind === 'json' ? 'application/json; charset=utf-8'
+      : ((entry?.mime || type || guessMime(path) || 'text/plain').split(';')[0] + '; charset=utf-8');
+  const holder = h('div', { class: 'editor-holder' });
+  main.replaceChildren(holder);
+  state.editor = mountEditor(holder, {
+    path, text, rev, kind, contentType,
+    resolvers: linkResolvers(path),
+    breadcrumb: breadcrumb(path),
+    onSaved: (e) => {
+      if (e && e.path) state.byPath.set(e.path, { ...state.byPath.get(e.path), ...e });
+      refreshTreeQuietly();
+    },
+    onClose: () => navigate(hashFor(path)),
+    onUploaded: () => refreshTreeQuietly(),
+  });
+  state.editor.focus();
+}
+
+async function refreshTreeQuietly() {
+  try {
+    await loadTree();
+    renderTree();
+  } catch { /* ignore; next navigation retries */ }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+
+let searchTimer = null;
+
+async function renderSearch(main, q, token) {
+  setTitle('Search');
+  const input = $('search-input');
+  if (document.activeElement !== input) input.value = q;
+  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: 'Search' }));
+  main.replaceChildren(view);
+  q = q.trim();
+  if (!q) {
+    view.append(h('p', { class: 'muted', text: 'Type in the search box to search all entries.' }));
+    return;
+  }
+  const status = h('p', { class: 'muted search-status', text: 'Searching…' });
+  view.append(status);
+  if (state.searchAbort) state.searchAbort.abort();
+  const ctl = new AbortController();
+  state.searchAbort = ctl;
+  let data;
+  try {
+    data = await api.search(q, ctl.signal);
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    throw e;
+  }
+  if (token !== state.renderToken) return;
+  const results = data.results || [];
+  const groups = new Map();
+  for (const r of results) {
+    if (!groups.has(r.path)) groups.set(r.path, []);
+    groups.get(r.path).push(r);
+  }
+  status.textContent = results.length
+    ? `${results.length} ${results.length === 1 ? 'match' : 'matches'} in ${groups.size} ${groups.size === 1 ? 'file' : 'files'} for “${q}”`
+    : `Nothing found for “${q}”.`;
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = h('ul', { class: 'search-results' });
+  for (const [path, hits] of groups) {
+    list.append(h('li', { class: 'search-group' },
+      h('a', { href: hashFor(path), class: 'search-file' },
+        h('span', { class: 'entry-name', text: displayName(path) }),
+        h('span', { class: 'entry-folder', text: dirname(path) })),
+      h('ul', { class: 'search-hits' }, hits.slice(0, 5).map((r) => h('li', null,
+        h('span', { class: 'search-line', text: r.line ? 'line ' + r.line : '' }),
+        highlight(String(r.snippet || ''), terms)))),
+      hits.length > 5 ? h('p', { class: 'muted small', text: `and ${hits.length - 5} more` }) : null));
+  }
+  view.append(list);
+}
+
+/** Build a snippet element with <mark>ed terms, using text nodes only. */
+function highlight(text, terms) {
+  const p = h('p', { class: 'snippet' });
+  const lower = text.toLowerCase();
+  if (lower.length !== text.length || !terms.length) { p.textContent = text; return p; }
+  let i = 0;
+  while (i < text.length) {
+    let best = -1;
+    let len = 0;
+    for (const t of terms) {
+      const k = lower.indexOf(t, i);
+      if (k !== -1 && (best === -1 || k < best || (k === best && t.length > len))) { best = k; len = t.length; }
+    }
+    if (best === -1) { p.append(text.slice(i)); break; }
+    if (best > i) p.append(text.slice(i, best));
+    p.append(h('mark', { text: text.slice(best, best + len) }));
+    i = best + len;
+  }
+  return p;
+}
+
+function onSearchInput() {
+  clearTimeout(searchTimer);
+  const q = $('search-input').value;
+  searchTimer = setTimeout(() => {
+    if (q.trim().length < 2) return;
+    const hash = '#search?q=' + encodeURIComponent(q);
+    if (parseHash(location.hash).type === 'search') {
+      if (state.editor && state.editor.isDirty()) return;
+      history.replaceState(null, '', hash);
+      state.currentHash = hash;
+      render();
+    } else {
+      navigate(hash);
+    }
+  }, 350);
+}
+
+function onSearchSubmit(e) {
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  const q = $('search-input').value.trim();
+  if (q) navigate('#search?q=' + encodeURIComponent(q));
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+
+function todayHeading(path) {
+  const m = /(\d{4})-(\d{2})-(\d{2})/.exec(basename(path));
+  let d;
+  if (m) d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  const opts = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: m ? 'UTC' : (state.config.timezone || undefined) };
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat('en-GB', opts).formatToParts(d || new Date());
+  } catch {
+    parts = new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: undefined }).formatToParts(d || new Date());
+  }
+  const get = (t) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('weekday')}, ${get('day')} ${get('month')} ${get('year')}`;
+}
+
+async function openToday() {
+  try {
+    const t = await api.today();
+    const path = normalizePath(t.path);
+    if (!path) throw new Error('The server returned an invalid path');
+    if (t.exists) { navigate(hashFor(path)); return; }
+    try {
+      await api.writeFile(path, `# ${todayHeading(path)}\n\n`, { contentType: 'text/markdown; charset=utf-8', createOnly: true });
+    } catch (e) {
+      if (e.status !== 409) throw e;
+    }
+    await loadTree();
+    navigate(hashFor(path) + '?edit');
+  } catch (e) {
+    if (e.status !== 401) toast('Could not open today’s entry: ' + e.message, 'error');
+  }
+}
+
+function titleFromName(name) {
+  const base = stripExt(basename(name)).replace(/[-_]+/g, ' ').trim();
+  if (!base) return 'Untitled';
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+
+async function newEntry(folder = currentFolder()) {
+  const prefix = folder ? folder + '/' : '';
+  const value = prefix + 'untitled.md';
+  const input = await promptDialog('New entry', value, {
+    okLabel: 'Create',
+    hint: 'Path inside the diary. “.md” is added if you leave out the extension.',
+    select: [prefix.length, prefix.length + 'untitled'.length],
+  });
+  if (input == null) return;
+  let path = normalizePath(input);
+  if (!path) { toast('Please enter a valid path inside the diary.', 'error'); return; }
+  if (!/\.[A-Za-z0-9]+$/.test(basename(path))) path += '.md';
+  const kind = fileKind(path);
+  const body = kind === 'markdown' ? `# ${titleFromName(path)}\n\n` : kind === 'json' ? '{}\n' : '';
+  const type = kind === 'markdown' ? 'text/markdown; charset=utf-8' : (guessMime(path) || 'text/plain') + '; charset=utf-8';
+  try {
+    await api.writeFile(path, body, { contentType: type, createOnly: true });
+  } catch (e) {
+    if (e.status === 409) toast(`“${path}” already exists.`, 'error');
+    else if (e.status !== 401) toast('Could not create the entry: ' + e.message, 'error');
+    return;
+  }
+  await refreshTreeQuietly();
+  navigate(hashFor(path) + (isEditable(kind) ? '?edit' : ''));
+}
+
+async function newFolder() {
+  const folder = currentFolder();
+  const input = await promptDialog('New folder', folder ? folder + '/' : '', { okLabel: 'Create', hint: 'Path of the new folder inside the diary.', select: [(folder ? folder.length + 1 : 0), (folder ? folder.length + 1 : 0)] });
+  if (input == null) return;
+  const path = normalizePath(input);
+  if (!path) { toast('Please enter a valid folder path.', 'error'); return; }
+  try {
+    await api.createFolder(path);
+  } catch (e) {
+    if (e.status !== 401) toast('Could not create the folder: ' + e.message, 'error');
+    return;
+  }
+  await refreshTreeQuietly();
+  state.expanded.add(path);
+  navigate(hashFor(path, true));
+}
+
+async function moveItem(path, folder) {
+  const input = await promptDialog(folder ? 'Rename or move folder' : 'Rename or move', path, {
+    okLabel: 'Move',
+    hint: 'New path inside the diary. Change the folder part to move it.',
+    select: folder ? undefined : [path.length - basename(path).length, path.length - (basename(path).length - stripExt(basename(path)).length)],
+  });
+  if (input == null) return;
+  const to = normalizePath(input);
+  if (!to) { toast('Please enter a valid path.', 'error'); return; }
+  if (to === path) return;
+  try {
+    await api.move(path, to);
+  } catch (e) {
+    if (e.status !== 401) toast('Could not move: ' + e.message, 'error');
+    return;
+  }
+  // Keep expanded folders under their new names.
+  for (const p of [...state.expanded]) {
+    if (p === path || p.startsWith(path + '/')) { state.expanded.delete(p); state.expanded.add(to + p.slice(path.length)); }
+  }
+  await refreshTreeQuietly();
+  toast('Moved to ' + to);
+  const cur = activePath();
+  if (cur === path || (cur && cur.startsWith(path + '/'))) {
+    const dest = to + cur.slice(path.length);
+    navigate(hashFor(dest, state.route.type === 'folder'));
+  } else {
+    render();
+  }
+}
+
+async function deleteItem(path, folder) {
+  let message;
+  if (folder) {
+    const n = state.entries.filter((e) => e.path.startsWith(path + '/')).length;
+    message = n ? `The folder and everything in it (${n} ${n === 1 ? 'item' : 'items'}) will be deleted.` : 'The empty folder will be deleted.';
+  } else {
+    message = `“${basename(path)}” will be deleted from the diary.`;
+  }
+  const ok = await confirmDialog(folder ? `Delete folder “${basename(path)}”?` : 'Delete this file?', message, { okLabel: 'Delete', danger: true });
+  if (!ok) return;
+  try {
+    if (folder) await api.deleteFolder(path); else await api.deleteFile(path);
+  } catch (e) {
+    if (e.status !== 401) toast('Could not delete: ' + e.message, 'error');
+    return;
+  }
+  await refreshTreeQuietly();
+  toast('Deleted ' + basename(path));
+  const cur = activePath();
+  if (cur === path || (cur && cur.startsWith(path + '/'))) {
+    const parent = dirname(path);
+    navigate(parent ? hashFor(parent, true) : '#/');
+  } else {
+    render();
+  }
+}
+
+let uploadTarget = '';
+
+function pickUpload(folder = currentFolder()) {
+  uploadTarget = folder;
+  const input = $('upload-input');
+  input.value = '';
+  input.click();
+}
+
+async function uploadFiles(files, folder) {
+  if (!files.length) return;
+  let done = 0;
+  for (const f of files) {
+    if (f.size > MAX_UPLOAD) { toast(`${f.name} is larger than 50 MB and was skipped.`, 'error'); continue; }
+    const name = cleanUploadName(f.name);
+    let path = joinPath(folder, name);
+    toast(`Uploading ${name}…`);
+    const put = (p, createOnly) => api.writeFile(p, f, { contentType: f.type || 'application/octet-stream', createOnly });
+    try {
+      await put(path, true);
+      done++;
+    } catch (e) {
+      if (e.status === 401) return;
+      if (e.status !== 409) { toast(`Could not upload ${name}: ${e.message}`, 'error'); continue; }
+      const choice = await choiceDialog(`“${name}” already exists`, 'What should happen with the file you are uploading?', [
+        { label: 'Skip', value: 'skip' },
+        { label: 'Keep both', value: 'both' },
+        { label: 'Replace', value: 'replace', primary: true, danger: true },
+      ]);
+      try {
+        if (choice === 'replace') { await put(path, false); done++; }
+        else if (choice === 'both') {
+          const stem = stripExt(name);
+          const ext = name.slice(stem.length);
+          for (let n = 2; n < 100; n++) {
+            path = joinPath(folder, `${stem} (${n})${ext}`);
+            try { await put(path, true); done++; break; } catch (e2) { if (e2.status !== 409) throw e2; }
+          }
+        }
+      } catch (e2) {
+        if (e2.status !== 401) toast(`Could not upload ${name}: ${e2.message}`, 'error');
+      }
+    }
+  }
+  await refreshTreeQuietly();
+  if (done) toast(done === 1 ? 'Uploaded 1 file' : `Uploaded ${done} files`);
+  if (state.route.type === 'folder' || state.route.type === 'recent') render();
+}
+
+// ---------------------------------------------------------------------------
+// Drawer (phones)
+
+function openDrawer() {
+  $('app').classList.add('drawer-open');
+  $('menu-btn').setAttribute('aria-expanded', 'true');
+  const target = $('tree').querySelector('[aria-current="page"]') || $('tree').querySelector('a, button');
+  target?.focus();
+}
+
+function closeDrawer() {
+  if (!$('app').classList.contains('drawer-open')) return;
+  $('app').classList.remove('drawer-open');
+  $('menu-btn').setAttribute('aria-expanded', 'false');
+}
+
+// ---------------------------------------------------------------------------
+
+function wireUi() {
+  $('unlock-form').addEventListener('submit', submitUnlock);
+  $('today-btn').addEventListener('click', openToday);
+  $('new-entry-btn').addEventListener('click', () => newEntry());
+  $('new-folder-btn').addEventListener('click', newFolder);
+  $('upload-btn').addEventListener('click', () => pickUpload());
+  $('upload-input').addEventListener('change', (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    uploadFiles(files, uploadTarget);
+  });
+  $('lock-btn').addEventListener('click', lock);
+  $('search-form').addEventListener('submit', onSearchSubmit);
+  $('search-input').addEventListener('input', onSearchInput);
+  $('menu-btn').addEventListener('click', () => {
+    if ($('app').classList.contains('drawer-open')) closeDrawer(); else openDrawer();
+  });
+  $('backdrop').addEventListener('click', closeDrawer);
+  window.addEventListener('hashchange', onHashChange);
+  window.addEventListener('beforeunload', (e) => {
+    if (state.editor && state.editor.isDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 's' || e.key === 'S')) {
+      if (state.editor && !$('app').hidden) {
+        e.preventDefault();
+        state.editor.save({ close: false });
+      }
+      return;
+    }
+    if (e.key === 'Escape' && $('app').classList.contains('drawer-open')) { closeDrawer(); $('menu-btn').focus(); return; }
+    const t = e.target;
+    const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !$('app').hidden && !$('dialog').open) {
+      e.preventDefault();
+      $('search-input').focus();
+    }
+  });
+}
+
+boot();
