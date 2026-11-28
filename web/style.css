@@ -427,7 +427,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .dialog::backdrop { background: rgba(20, 18, 14, 0.38); }
 .dialog form { padding: 22px 22px 18px; display: flex; flex-direction: column; }
 .dialog h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
-.dialog p { margin: 0 0 14px; color: var(--muted); overflow-wrap: anywhere; }
+.dialog p { margin: 0 0 14px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-line; }
 .dialog input {
   height: 40px; padding: 0 12px; margin: 4px 0 8px;
   border: 1px solid var(--border-strong); border-radius: var(--radius);

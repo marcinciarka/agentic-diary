@@ -113,7 +113,7 @@ export function mountEditor(container, opts) {
       return true;
     } catch (e) {
       saving = false;
-      if (e.status === 409) showConflict();
+      if (e.status === 409 || e.status === 404) showConflict(await fileIsGone());
       else if (e.status !== 401) {
         status.textContent = 'Not saved';
         toast('Could not save: ' + e.message, 'error');
@@ -127,8 +127,30 @@ export function mountEditor(container, opts) {
     }
   }
 
-  function showConflict() {
+  async function fileIsGone() {
+    try {
+      await api.readFile(path);
+      return false;
+    } catch (e) {
+      return e.status === 404;
+    }
+  }
+
+  function showConflict(gone = false) {
     status.textContent = 'Not saved';
+    if (gone) {
+      const recreate = h('button', { type: 'button', class: 'btn primary', text: 'Save it here again' });
+      const keepGone = h('button', { type: 'button', class: 'btn', text: 'Keep editing' });
+      recreate.addEventListener('click', () => save({ force: true }));
+      keepGone.addEventListener('click', () => { conflict.hidden = true; textarea.focus(); });
+      conflict.replaceChildren(
+        h('p', null, h('strong', { text: 'This file was deleted or moved somewhere else' }),
+          ' (perhaps by your AI agent) after you started editing. Your version has not been saved.'),
+        h('div', { class: 'banner-actions' }, recreate, keepGone),
+      );
+      conflict.hidden = false;
+      return;
+    }
     const overwrite = h('button', { type: 'button', class: 'btn danger', text: 'Overwrite with my version' });
     const reload = h('button', { type: 'button', class: 'btn', text: 'Discard mine, load theirs' });
     const keep = h('button', { type: 'button', class: 'btn', text: 'Keep editing' });
@@ -171,53 +193,86 @@ export function mountEditor(container, opts) {
 
   async function uploadAttachment(file) {
     if (file.size > MAX_UPLOAD) throw new Error(`${file.name || 'File'} is larger than 50 MB`);
-    let name = attachmentName(file.name, file.type);
+    const first = attachmentName(file.name, file.type); // e.g. pasted-20261128-021502.png
+    const dot = first.lastIndexOf('.');
+    const stem = first.slice(0, dot);
+    const ext = first.slice(dot);
+    let name = first;
     for (let n = 1; n < 20; n++) {
       try {
         await api.writeFile(joinPath(folder, name), file, { contentType: file.type || 'application/octet-stream', createOnly: true });
         return name;
       } catch (e) {
         if (e.status !== 409) throw e;
-        name = name.replace(/(-\d+)?(\.[a-z0-9]+)$/, `-${n}$2`);
+        name = `${stem}-${n}${ext}`; // keeps the timestamp: pasted-20261128-021502-1.png
       }
     }
     throw new Error('Could not find a free file name');
   }
 
-  async function insertFiles(files) {
+  // Replace the first occurrence of `marker` (if the user has not deleted it)
+  // without disturbing the cursor or anything typed in the meantime.
+  function replaceMarker(marker, replacement) {
+    const idx = textarea.value.indexOf(marker);
+    if (idx === -1) return false;
+    textarea.setRangeText(replacement, idx, idx + marker.length, 'preserve');
+    textarea.dispatchEvent(new Event('input'));
+    return true;
+  }
+
+  let uploadSeq = 0;
+
+  function insertFiles(files) {
     if (!files.length) return;
+    // Insert placeholders right away, at the cursor, so later typing is safe.
+    const tag = Math.random().toString(36).slice(2, 6);
+    const items = files.map((f) => ({ file: f, marker: `![Uploading ${tag}-${++uploadSeq}…]()` }));
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
+    const v = textarea.value;
+    const head = v.slice(0, start);
+    // Own lines, so attachments do not merge into a list item or paragraph.
+    const before = start === 0 || head.endsWith('\n\n') ? '' : head.endsWith('\n') ? '\n' : '\n\n';
+    const after = v[end] === '\n' ? '' : '\n';
+    textarea.setRangeText(before + items.map((it) => it.marker).join('\n\n') + after, start, end, 'end');
+    textarea.dispatchEvent(new Event('input'));
     status.textContent = files.length === 1 ? 'Uploading…' : `Uploading ${files.length} files…`;
-    const parts = [];
-    for (const f of files) {
-      try {
-        const name = await uploadAttachment(f);
-        parts.push(f.type.startsWith('image/') ? `![](${name})` : `[${name}](${name})`);
-      } catch (e) {
-        if (e.status !== 401) toast('Upload failed: ' + e.message, 'error');
+
+    (async () => {
+      let ok = 0;
+      const failed = [];
+      for (const it of items) {
+        const f = it.file;
+        try {
+          const name = await uploadAttachment(f);
+          ok++;
+          if (destroyed) continue;
+          const isImage = /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(f.type);
+          if (!replaceMarker(it.marker, isImage ? `![](${name})` : `[${name}](${name})`)) {
+            toast(`Saved ${name} (the placeholder was removed, so no link was added)`);
+          }
+        } catch (e) {
+          if (!destroyed) replaceMarker(it.marker, '');
+          if (e.status !== 401) failed.push(`${f.name || 'file'}: ${e.message}`);
+        }
       }
-    }
-    if (destroyed) return;
-    if (parts.length) {
-      textarea.focus();
-      textarea.setSelectionRange(start, end);
-      // Put attachments on their own lines so they do not merge into a list item or paragraph.
-      const v = textarea.value;
-      const head = v.slice(0, start);
-      const before = start === 0 || head.endsWith('\n\n') ? '' : head.endsWith('\n') ? '\n' : '\n\n';
-      const after = v[end] === '\n' ? '' : '\n';
-      textarea.setRangeText(before + parts.join('\n\n') + after, start, end, 'end');
-      textarea.dispatchEvent(new Event('input'));
-      opts.onUploaded();
-      toast(parts.length === 1 ? 'Attached 1 file' : `Attached ${parts.length} files`);
-    }
-    updateStatus();
+      if (destroyed) return;
+      if (ok) opts.onUploaded();
+      if (failed.length) toast('Upload failed: ' + failed.join('; '), 'error');
+      else if (ok) toast(ok === 1 ? 'Attached 1 file' : `Attached ${ok} files`);
+      status.textContent = '';
+      updateStatus();
+    })();
   }
 
   if (isMarkdown) {
     textarea.addEventListener('paste', (e) => {
-      const files = [...(e.clipboardData?.files || [])];
+      const cd = e.clipboardData;
+      if (!cd) return;
+      // Office apps put text and an image of it on the clipboard: paste the text.
+      const types = [...cd.types];
+      if (types.includes('text/plain') || types.includes('text/html')) return;
+      const files = [...cd.files];
       if (files.length) {
         e.preventDefault();
         insertFiles(files);

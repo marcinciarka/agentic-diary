@@ -7,7 +7,7 @@ import { h, toast, clearToast, promptDialog, confirmDialog, choiceDialog, closeD
 import { renderMarkdown } from './markdown.js';
 import { mountEditor } from './editor.js';
 import { basename, dirname, joinPath, stripExt, normalizePath, resolveRef, hashFor, fileUrl,
-  parseHash, fileKind, isEditable, guessMime, cleanUploadName } from './paths.js';
+  parseHash, fileKind, isEditable, guessMime, cleanUploadName, safeImageType } from './paths.js';
 
 const $ = (id) => document.getElementById(id);
 const SETTINGS = '.diary';
@@ -25,7 +25,13 @@ const state = {
   resumeEditor: false,
   currentHash: '',
   searchAbort: null,
+  searchQuery: '',       // kept in memory only, never in the URL
+  lastSessionCheck: 0,
 };
+
+// Tabs of this app tell each other when the diary is locked.
+let lockChannel = null;
+try { lockChannel = new BroadcastChannel('diary'); } catch { /* not supported */ }
 
 // ---------------------------------------------------------------------------
 // Session
@@ -129,6 +135,7 @@ function wipe({ keepHash = false } = {}) {
   $('main').replaceChildren();
   $('tree').replaceChildren();
   $('search-input').value = '';
+  state.searchQuery = '';
   clearToast();
   if (!keepHash) history.replaceState(null, '', location.pathname);
   state.currentHash = keepHash ? location.hash : '';
@@ -139,6 +146,7 @@ async function lock() {
       !(await confirmDialog('Lock with unsaved changes?', 'Your unsaved edits will be lost.', { okLabel: 'Discard and lock', danger: true }))) return;
   try { await api.lock(); } catch (e) { if (e.status !== 401 && e.status !== 0) { toast('Could not lock: ' + e.message, 'error'); } }
   clearToken();   // the local token is gone either way
+  try { lockChannel?.postMessage('lock'); } catch { /* ignore */ }
   wipe();
   showUnlock();
 }
@@ -327,7 +335,7 @@ async function render() {
   const main = $('main');
   try {
     if (route.type === 'recent') renderRecent(main);
-    else if (route.type === 'search') await renderSearch(main, route.q, token);
+    else if (route.type === 'search') await renderSearch(main, state.searchQuery, token);
     else if (route.type === 'folder') renderFolder(main, route.path);
     else if (route.edit) await renderEditor(main, route.path, token);
     else await renderFile(main, route.path, token);
@@ -343,8 +351,10 @@ async function render() {
   }
 }
 
-function setTitle(t) {
-  document.title = t ? t + ' · Diary' : 'Diary';
+// Entry names are private: keep them out of the window title (and thus out of
+// browser history, task switchers and screen sharing previews).
+function setTitle() {
+  document.title = 'Diary';
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +379,7 @@ function breadcrumb(path, { isFolder: folder = false } = {}) {
 }
 
 function renderRecent(main) {
-  setTitle('');
+  setTitle();
   const files = state.entries
     .filter((e) => e.kind === 'file' && !e.path.startsWith(SETTINGS + '/') && fileKind(e.path, e.mime) === 'markdown')
     .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))
@@ -407,7 +417,7 @@ function renderFolder(main, path) {
     err.status = 404;
     throw err;
   }
-  setTitle(basename(path));
+  setTitle();
   const images = c.files.filter((p) => fileKind(p, state.byPath.get(p)?.mime) === 'image');
   const others = c.files.filter((p) => !images.includes(p));
   const view = h('section', { class: 'view' },
@@ -449,12 +459,14 @@ function renderFolder(main, path) {
 
 function thumbImage(path) {
   const img = h('img', { alt: '', decoding: 'async' });
-  loadImage(img, path, state.byPath.get(path)?.rev);
+  const e = state.byPath.get(path);
+  loadImage(img, path, e?.rev, e?.mime);
   return img;
 }
 
-function revOf(path) {
-  return state.byPath.get(path)?.rev || '';
+function metaOf(path) {
+  const e = state.byPath.get(path);
+  return e ? { rev: e.rev, mime: e.mime } : null;
 }
 
 function countLabel(folder) {
@@ -497,7 +509,10 @@ function linkResolvers(path) {
     },
     resolveImage(url) {
       const t = resolveRef(folder, url);
-      return t && t.path && !t.folder ? fileUrl(t.path) : null;
+      if (!t || !t.path || t.folder) return null;
+      // Only allow-listed raster images are shown inline (never SVG).
+      if (!safeImageType(t.path, state.byPath.get(t.path)?.mime)) return null;
+      return fileUrl(t.path);
     },
   };
 }
@@ -511,7 +526,7 @@ async function renderFile(main, path, token) {
   const entry = state.byPath.get(path);
   if (entry && entry.kind === 'folder') { navigate(hashFor(path, true)); return; }
   const kind = fileKind(path, entry?.mime);
-  setTitle(displayName(path));
+  setTitle();
   const editBtn = isEditable(kind) ? actionButton('Edit', () => navigate(hashFor(path) + '?edit'), 'primary') : null;
   const header = fileHeader(path, entry, kind, editBtn ? [editBtn] : []);
   const view = h('article', { class: 'view file-view kind-' + kind });
@@ -521,7 +536,7 @@ async function renderFile(main, path, token) {
     const fig = h('figure', { class: 'image-figure' }, img, h('figcaption', { text: basename(path) }));
     view.append(header, fig);
     main.replaceChildren(view);
-    loadImage(img, path, entry?.rev, () => {
+    loadImage(img, path, entry?.rev, entry?.mime, () => {
       if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' }));
     });
     return;
@@ -539,7 +554,7 @@ async function renderFile(main, path, token) {
   if (token !== state.renderToken) return;
   if (kind === 'markdown') {
     const body = h('div', { class: 'markdown' });
-    setRenderedHtml(body, renderMarkdown(text, linkResolvers(path)), revOf);
+    setRenderedHtml(body, renderMarkdown(text, linkResolvers(path)), metaOf);
     if (!text.trim()) body.append(h('p', { class: 'muted', text: 'This entry is empty.' }));
     view.append(header, body);
   } else if (kind === 'json') {
@@ -556,7 +571,7 @@ async function renderEditor(main, path, token) {
   const entry = state.byPath.get(path);
   const kind = fileKind(path, entry?.mime);
   if (!isEditable(kind)) { navigate(hashFor(path)); return; }
-  setTitle('Editing ' + displayName(path));
+  setTitle();
   main.replaceChildren(h('div', { class: 'view loading', 'aria-busy': 'true' }, breadcrumb(path)));
   const { text, rev, type } = await fetchText(path);
   if (token !== state.renderToken) return;
@@ -568,7 +583,7 @@ async function renderEditor(main, path, token) {
   state.editor = mountEditor(holder, {
     path, text, rev, kind, contentType,
     resolvers: linkResolvers(path),
-    revOf,
+    metaOf,
     breadcrumb: breadcrumb(path),
     onSaved: (e) => {
       if (e && e.path) state.byPath.set(e.path, { ...state.byPath.get(e.path), ...e });
@@ -601,7 +616,7 @@ async function refreshTreeQuietly() {
 let searchTimer = null;
 
 async function renderSearch(main, q, token) {
-  setTitle('Search');
+  setTitle();
   const input = $('search-input');
   if (document.activeElement !== input) input.value = q;
   const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: 'Search' }));
@@ -669,20 +684,19 @@ function highlight(text, terms) {
   return p;
 }
 
+function showSearch(q) {
+  state.searchQuery = q;
+  if (parseHash(location.hash).type === 'search') render();
+  else navigate('#search');
+}
+
 function onSearchInput() {
   clearTimeout(searchTimer);
   const q = $('search-input').value;
   searchTimer = setTimeout(() => {
     if (q.trim().length < 2) return;
-    const hash = '#search?q=' + encodeURIComponent(q);
-    if (parseHash(location.hash).type === 'search') {
-      if (state.editor && state.editor.isDirty()) return;
-      history.replaceState(null, '', hash);
-      state.currentHash = hash;
-      render();
-    } else {
-      navigate(hash);
-    }
+    if (state.editor && state.editor.isDirty()) return;
+    showSearch(q);
   }, 350);
 }
 
@@ -690,7 +704,7 @@ function onSearchSubmit(e) {
   e.preventDefault();
   clearTimeout(searchTimer);
   const q = $('search-input').value.trim();
-  if (q) navigate('#search?q=' + encodeURIComponent(q));
+  if (q) showSearch(q);
 }
 
 // ---------------------------------------------------------------------------
@@ -718,7 +732,8 @@ async function openToday() {
     if (!path) throw new Error('The server returned an invalid path');
     if (t.exists) { navigate(hashFor(path)); return; }
     try {
-      await api.writeFile(path, `# ${todayHeading(path)}\n\n`, { contentType: 'text/markdown; charset=utf-8', createOnly: true });
+      const heading = typeof t.heading === 'string' && t.heading.trim() ? t.heading.trim() : todayHeading(path);
+      await api.writeFile(path, `# ${heading}\n\n`, { contentType: 'text/markdown; charset=utf-8', createOnly: true });
     } catch (e) {
       if (e.status !== 409) throw e;
     }
@@ -848,8 +863,9 @@ function pickUpload(folder = currentFolder()) {
 async function uploadFiles(files, folder) {
   if (!files.length) return;
   let done = 0;
+  const failed = [];
   for (const f of files) {
-    if (f.size > MAX_UPLOAD) { toast(`${f.name} is larger than 50 MB and was skipped.`, 'error'); continue; }
+    if (f.size > MAX_UPLOAD) { failed.push(`${f.name}: larger than 50 MB`); continue; }
     const name = cleanUploadName(f.name);
     let path = joinPath(folder, name);
     toast(`Uploading ${name}…`);
@@ -859,7 +875,7 @@ async function uploadFiles(files, folder) {
       done++;
     } catch (e) {
       if (e.status === 401) return;
-      if (e.status !== 409) { toast(`Could not upload ${name}: ${e.message}`, 'error'); continue; }
+      if (e.status !== 409) { failed.push(`${name}: ${e.message}`); continue; }
       const choice = await choiceDialog(`“${name}” already exists`, 'What should happen with the file you are uploading?', [
         { label: 'Skip', value: 'skip' },
         { label: 'Keep both', value: 'both' },
@@ -876,13 +892,42 @@ async function uploadFiles(files, folder) {
           }
         }
       } catch (e2) {
-        if (e2.status !== 401) toast(`Could not upload ${name}: ${e2.message}`, 'error');
+        if (e2.status === 401) return;
+        failed.push(`${name}: ${e2.message}`);
       }
     }
   }
   await refreshTreeQuietly();
-  if (done) toast(done === 1 ? 'Uploaded 1 file' : `Uploaded ${done} files`);
   if (state.route.type === 'folder' || state.route.type === 'recent') render();
+  if (failed.length) {
+    clearToast();
+    const head = done ? `${done} of ${files.length} files were uploaded.` : 'No files were uploaded.';
+    await choiceDialog(failed.length === 1 ? 'A file could not be uploaded' : `${failed.length} files could not be uploaded`,
+      head + '\n\n' + failed.join('\n'), [{ label: 'OK', value: true, primary: true }]);
+  } else if (done) {
+    toast(done === 1 ? 'Uploaded 1 file' : `Uploaded ${done} files`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Other tabs and stale sessions
+
+function lockedElsewhere(message) {
+  if ($('app').hidden) return;
+  clearToken();
+  wipe({ keepHash: false });
+  showUnlock(message);
+}
+
+async function recheckSession() {
+  if ($('app').hidden || Date.now() - state.lastSessionCheck < 2000) return;
+  state.lastSessionCheck = Date.now();
+  let ok = false;
+  try {
+    const s = await api.session();
+    ok = !!(s.authenticated && s.unlocked);
+  } catch { ok = false; }
+  if (!ok) lockedElsewhere('The diary was locked. Unlock to continue.');
 }
 
 // ---------------------------------------------------------------------------
@@ -922,6 +967,26 @@ function wireUi() {
   });
   $('backdrop').addEventListener('click', closeDrawer);
   window.addEventListener('hashchange', onHashChange);
+  if (lockChannel) {
+    lockChannel.addEventListener('message', (e) => {
+      if (e.data === 'lock') lockedElsewhere('The diary was locked in another tab.');
+    });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recheckSession(); });
+  window.addEventListener('focus', recheckSession);
+  // A file dropped anywhere outside the editor must not make the browser
+  // navigate away from the app; upload it into the current folder instead.
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    const handled = e.defaultPrevented; // the Markdown editor attaches dropped files itself
+    e.preventDefault();
+    if (handled) return;
+    if ($('app').hidden || $('dialog').open) return;
+    const files = [...e.dataTransfer.files];
+    if (files.length) uploadFiles(files, currentFolder());
+  });
   window.addEventListener('beforeunload', (e) => {
     if (state.editor && state.editor.isDirty()) {
       e.preventDefault();

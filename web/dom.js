@@ -133,13 +133,15 @@ export function toast(message, kind = 'info') {
   el.textContent = message;
   el.className = 'toast show ' + kind;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'error' ? 6000 : 2600);
+  toastTimer = setTimeout(() => { el.className = 'toast ' + kind; }, kind === 'error' ? 6000 : 2600);
 }
 
 export function clearToast() {
   const el = $('toast');
-  el.textContent = '';
+  clearTimeout(toastTimer);
   el.className = 'toast';
+  // Empty the text only after the fade-out, so no blank pill is shown.
+  toastTimer = setTimeout(() => { el.textContent = ''; }, 250);
 }
 
 // ---------------------------------------------------------------------------
