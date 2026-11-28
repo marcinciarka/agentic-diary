@@ -1,0 +1,19 @@
+{
+  "name": "agentic-diary",
+  "version": "1.0.0",
+  "description": "An encrypted diary you can keep in a public git repository and write to through an AI agent.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "diary": "bin/diary.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "serve": "node bin/diary.js serve",
+    "check": "node bin/diary.js check"
+  }
+}

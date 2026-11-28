@@ -1,0 +1,3 @@
+#!/bin/sh
+# Convenience wrapper so "./diary <command>" works without installing anything.
+exec node "$(dirname "$0")/bin/diary.js" "$@"

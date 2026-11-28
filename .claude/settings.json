@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./diary context:*)",
+      "Bash(./diary note:*)",
+      "Bash(./diary today:*)",
+      "Bash(./diary write:*)",
+      "Bash(./diary append:*)",
+      "Bash(./diary cat:*)",
+      "Bash(./diary attach:*)",
+      "Bash(./diary ls:*)",
+      "Bash(./diary tree:*)",
+      "Bash(./diary recent:*)",
+      "Bash(./diary search:*)",
+      "Bash(./diary mkdir:*)",
+      "Bash(./diary mv:*)",
+      "Bash(./diary status:*)",
+      "Bash(./diary sync:*)"
+    ],
+    "deny": [
+      "Bash(echo $DIARY_KEY*)",
+      "Bash(printenv:*)",
+      "Bash(env)",
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}

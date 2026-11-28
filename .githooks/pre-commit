@@ -1,0 +1,6 @@
+#!/bin/sh
+# agentic-diary pre-commit guard: refuses commits that would publish plaintext.
+#   1. every staged file under vault/ must be an encrypted blob (format check, no key needed)
+#   2. no images / documents / notes staged outside the known project files
+# Override (only if you know what you are doing): DIARY_ALLOW_PLAINTEXT=1 git commit ...
+exec node "$(git rev-parse --show-toplevel)/src/hook.js"

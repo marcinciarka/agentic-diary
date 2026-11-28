@@ -1,0 +1,4 @@
+# Encrypted blobs are binary: never diff, merge textually or normalise line endings.
+vault/m/* binary
+vault/d/* binary
+vault/keycheck binary

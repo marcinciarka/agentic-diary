@@ -1,1 +1,195 @@
 # agentic-diary
+
+A private diary that you keep in an ordinary git repository, even a public
+one. You can write to it from anywhere through an AI agent. Everything you put
+in it is encrypted: entries, photos, file and folder names, and the agent's
+personal instructions. Reading it requires your key and a small local web app.
+
+```text
+ you ──"note that I finished the book"──▶ AI agent ──▶ ./diary note … ──▶ vault/ (encrypted) ──▶ git push
+                                                                               │
+ you ◀──────────── readable, editable diary ◀── ./diary serve (localhost) ◀────┘  needs DIARY_KEY
+```
+
+* **Encrypted at rest.** AES-256-GCM, a key per blob, padded sizes and random
+  file names. The repository only holds blobs like
+  `vault/d/7f3c…e91a`. See [SECURITY.md](SECURITY.md) and
+  [docs/FORMAT.md](docs/FORMAT.md).
+* **Agent-friendly.** It comes with a `diary` CLI, a [CLAUDE.md](CLAUDE.md)
+  and a `/diary` skill for Claude Code. Other agents can use
+  [AGENTS.md](AGENTS.md).
+* **Your own structure.** Create, rename and move folders however you like.
+  There's also a daily journal path you can configure.
+* **A calm web app.** Read, search, edit and upload images. It runs only on
+  your machine.
+* **No dependencies.** It needs Node.js 20 or later and nothing else, so there
+  is no `npm install` and no supply chain.
+
+## Get your own diary
+
+1. **Create your copy.** Use **Use this template**, or fork the repo and clone
+   it.
+
+   > A fork of a public repo is public. That's fine, because everything is
+   > encrypted, but you can also make the copy private for extra peace of
+   > mind.
+
+2. **Create the vault and key:**
+
+   ```sh
+   ./diary init
+   ```
+
+   It prints a key like `adk1-Vb3…`. **Store it in your password manager now.**
+   Without it, nobody can read the diary, including you.
+
+3. **Make the key available**, either in your shell profile:
+
+   ```sh
+   export DIARY_KEY='adk1-…'
+   ```
+
+   or, preferably, in a file only you can read:
+
+   ```sh
+   umask 077; echo 'adk1-…' > ~/.diary-key
+   export DIARY_KEY_FILE=~/.diary-key
+   ```
+
+4. **Set your time zone**, so "today" is your today even when an agent runs
+   in UTC:
+
+   ```sh
+   ./diary config timezone Europe/Warsaw
+   ```
+
+5. **Turn on the plaintext guard and save:**
+
+   ```sh
+   ./diary install-hooks
+   ./diary sync          # commits vault/ with the message "Update diary" and pushes
+   ```
+
+Have an existing diary in plain files? Import it, then delete the plaintext
+copy yourself:
+
+```sh
+./diary import ~/Documents/old-diary            # keeps its folder structure
+./diary import ~/Documents/old-diary archive    # or put it under archive/
+```
+
+## Writing through an agent
+
+Open the repository in Claude Code (or another coding agent) and say what you
+want:
+
+> /diary Had lunch with Anna at the new ramen place, she's moving to Lisbon in March.
+
+> Add this photo to today's entry, it's the view from the hike. *(attach the image)*
+
+> What did I write about the job interview last month?
+
+The agent runs `./diary context` first. That loads your **encrypted personal
+instructions** (`.diary/instructions.md`), your settings and recent entries,
+so it knows your style, the people in your life and where things go. Edit those
+instructions in the web app, or with
+`./diary write .diary/instructions.md`. When the agent is done it runs
+`./diary sync`.
+
+### On the go (Claude Code on the web or mobile)
+
+1. Connect your diary repository to Claude Code on the web.
+2. In the cloud environment settings, add the environment variable
+   `DIARY_KEY` with your key. Use a **personal** environment, not one shared
+   with others. Anyone who can use that environment can read your diary.
+3. Start a session on your phone and dictate:
+   `/diary <what happened>`.
+
+If the session is only allowed to push to a work branch, merge that branch
+(or its pull request) into your main branch afterwards.
+
+## Reading: the web app
+
+```sh
+./diary serve           # → prints http://127.0.0.1:4321/auth?token=…
+```
+
+Open the printed link. It signs you in for that run of the server. You can
+also open `http://127.0.0.1:4321` and paste your key. With no `DIARY_KEY` set,
+the server starts locked and unlocks only in the browser.
+
+You get a folder tree, Today, search, a markdown editor with live preview,
+image paste or drag-and-drop, uploads, and move, rename and delete. To read
+from another device, use an SSH tunnel (`ssh -L 4321:127.0.0.1:4321 host`)
+rather than exposing the server.
+
+## CLI
+
+```text
+diary note [text]                 append a timestamped note to today's entry (or stdin)
+diary today                       show today's entry
+diary context [--days N]          personal instructions + settings + recent entries (for agents)
+diary write <path> [--text T]     create/replace a file from --text or stdin   [--create-only]
+diary append <path> [text]        append to a file
+diary cat <path>...               print files
+diary attach <file>... <dest>     encrypt local files into the diary            [--move]
+diary ls [folder] [-r] [--json]   list
+diary tree [folder]               folder tree
+diary recent [--limit N]          recently changed files
+diary search <query> [--regex] [--in folder]
+diary mkdir | mv | rm [-r]        organise
+diary sync [--no-push]            commit the vault (content-free message) and push
+diary serve [--port P]            web app on 127.0.0.1
+diary config [key value]          settings: timezone, dailyPath, locale, recentDays
+diary status | verify [--fix] | check | rotate-key | import | export | install-hooks | keygen
+```
+
+`./diary` works without installing anything. To get a global `diary`
+command, run `npm link`.
+
+### Settings (`.diary/config.json`, encrypted)
+
+| key          | default                                     | meaning                                   |
+|--------------|---------------------------------------------|-------------------------------------------|
+| `dailyPath`  | `journal/{YYYY}/{MM}/{YYYY}-{MM}-{DD}.md`   | where `note` / Today write                |
+| `timezone`   | system time zone at `init`                  | IANA zone used for "today" and timestamps |
+| `locale`     | `en-GB`                                     | language of the daily heading             |
+| `recentDays` | `7`                                         | how much history `diary context` loads    |
+
+## Images in entries
+
+Store images next to the entry, or anywhere in the diary, and reference them
+with relative paths:
+
+```markdown
+![The lake at sunrise](2026-11-28-lake.jpg)
+![Old photo](/photos/1999/summer.jpg)     <!-- leading / = diary root -->
+```
+
+External images (`https://…`) are deliberately not loaded. Loading them would
+tell a third party when you read your diary.
+
+## Backups and leaving
+
+* The git remote is an encrypted backup. Clone it anywhere.
+* `./diary export / ~/diary-plain` decrypts everything back to normal files.
+  You are never locked in.
+* `./diary verify` decrypts every blob to check integrity.
+
+## Keeping up with upstream
+
+Your diary lives only in `vault/`, which upstream never touches. To get new
+features, pull upstream changes as with any fork.
+
+## Development
+
+```sh
+npm test        # node --test, no dependencies
+```
+
+Code lives in `src/` (crypto, vault, CLI, server), `web/` (UI) and `test/`.
+See [docs/FORMAT.md](docs/FORMAT.md) before changing anything in the format.
+
+## License
+
+MIT

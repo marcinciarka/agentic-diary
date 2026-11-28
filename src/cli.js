@@ -1,0 +1,594 @@
+// Command line interface. Designed to be friendly for both humans and AI agents:
+// plain text output, predictable commands, content via arguments or stdin,
+// never writes plaintext to disk unless explicitly exporting.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { Vault, VaultError, defaultVaultDir, projectRoot, checkVaultFormat, CONFIG_PATH, INSTRUCTIONS_PATH } from './vault.js';
+import { generateKey, DiaryKeyError, parseKey } from './crypto.js';
+import { normalizePath, PathError, basename, isWithin, dirname } from './paths.js';
+import { isText, mimeFor } from './mime.js';
+import { dayInfo } from './dates.js';
+import * as git from './git.js';
+
+const HELP = `diary — an encrypted, agent-friendly diary
+
+Usage: diary <command> [options]
+
+Everyday
+  note [text]                 Append a timestamped note to today's entry (text or stdin)
+  today                       Print today's entry path and content
+  context [--days N]          Print personal agent instructions, settings and recent entries
+  write <path> [--text T]     Create/replace a file with text (or stdin)  [--create-only]
+  append <path> [text]        Append text (or stdin) to a file, creating it if needed
+  cat <path>...               Print decrypted text files
+  attach <file>... <dest>     Encrypt local file(s) (e.g. photos) into a diary folder/path  [--move]
+  ls [folder] [-r] [--json]   List a folder (-r recursive)
+  tree [folder]               Show the folder tree
+  recent [--limit N]          Recently updated files
+  search <query> [--regex] [--in folder]
+
+Organising
+  mkdir <folder>              Create a folder (parents too)
+  mv <from> <to>              Move/rename a file or folder  [--force]
+  rm <path> [-r]              Delete a file, or a folder with -r
+
+Sync & web
+  sync [--no-push] [-m msg]   Commit the encrypted vault and push (neutral commit message)
+  serve [--port P] [--host H] Run the local web app (default http://127.0.0.1:4321)
+
+Setup & maintenance
+  init                        Create a new vault and print a fresh key
+  keygen                      Print a fresh random key (does not touch the vault)
+  status                      Show vault, key and git status
+  verify [--fix]              Decrypt-check every blob (--fix removes orphans/temp files)
+  check                       Format-only check, no key needed (used by git hook and CI)
+  rotate-key                  Re-encrypt everything with a new key
+  import <dir|file> [folder]  Encrypt an existing plaintext diary into the vault
+  export <path> <out>         Decrypt a file or folder to local disk (careful!)
+  config [<key> <value>]      Show or change settings (e.g. config timezone Europe/Warsaw)
+  install-hooks               Enable the pre-commit plaintext guard
+
+Environment
+  DIARY_KEY        your key (adk1-...). Or DIARY_KEY_FILE=path to a file containing it.
+  DIARY_VAULT      vault directory (default: ./vault in this project)
+`;
+
+class UsageError extends Error {}
+
+function out(s = '') {
+  process.stdout.write(s.endsWith('\n') ? s : s + '\n');
+}
+
+function err(s) {
+  process.stderr.write(s.endsWith('\n') ? s : s + '\n');
+}
+
+export function loadKeyString() {
+  if (process.env.DIARY_KEY) return process.env.DIARY_KEY;
+  if (process.env.DIARY_KEY_FILE) {
+    const f = process.env.DIARY_KEY_FILE.replace(/^~(?=$|\/)/, process.env.HOME || '~');
+    try {
+      const st = fs.statSync(f);
+      if (process.platform !== 'win32' && (st.mode & 0o077)) {
+        err(`warning: ${f} is readable by other users; run: chmod 600 ${f}`);
+      }
+      return fs.readFileSync(f, 'utf8').trim();
+    } catch (e) {
+      throw new VaultError(`Cannot read DIARY_KEY_FILE (${f}): ${e.message}`, 'nokey');
+    }
+  }
+  return undefined;
+}
+
+function openVault(opts) {
+  return Vault.open(opts.vault || defaultVaultDir(), loadKeyString());
+}
+
+function readStdin() {
+  if (process.stdin.isTTY) return null;
+  try {
+    return fs.readFileSync(0);
+  } catch {
+    return null;
+  }
+}
+
+function textArg(positional, opts) {
+  if (opts.text !== undefined) return opts.text;
+  if (positional.length) return positional.join(' ');
+  const s = readStdin();
+  if (s && s.length) return s.toString('utf8');
+  throw new UsageError('No text given: pass it as an argument, with --text, or on stdin.');
+}
+
+function fmtSize(n) {
+  if (n == null) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function children(entries, folder) {
+  return entries.filter((e) => e.path !== folder && isWithin(e.path, folder) && dirname(e.path) === folder);
+}
+
+function renderTree(entries, folder, prefix = '') {
+  const lines = [];
+  const kids = children(entries, folder).sort(
+    (a, b) => (a.kind === b.kind ? a.path.localeCompare(b.path) : a.kind === 'folder' ? -1 : 1),
+  );
+  kids.forEach((e, i) => {
+    const last = i === kids.length - 1;
+    lines.push(`${prefix}${last ? '└── ' : '├── '}${basename(e.path)}${e.kind === 'folder' ? '/' : ''}`);
+    if (e.kind === 'folder') lines.push(...renderTree(entries, e.path, prefix + (last ? '    ' : '│   ')));
+  });
+  return lines;
+}
+
+function ensureDaily(v, info) {
+  const st = v.stat(info.path);
+  if (!st) v.writeFile(info.path, Buffer.from(`# ${info.heading}\n`), { createOnly: true });
+}
+
+function collectLocalFiles(src) {
+  const st = fs.statSync(src);
+  if (st.isFile()) return [{ abs: src, rel: path.basename(src) }];
+  const outList = [];
+  const walk = (dir, rel) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === '.git' || ent.name === '.DS_Store' || ent.name === 'node_modules') continue;
+      const abs = path.join(dir, ent.name);
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(abs, r);
+      else if (ent.isFile()) outList.push({ abs, rel: r });
+    }
+  };
+  walk(src, '');
+  return outList;
+}
+
+function insideProject(p) {
+  const rel = path.relative(projectRoot(), path.resolve(p));
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+// ------------------------------------------------------------------ commands
+
+const commands = {
+  async init(pos, opts) {
+    const dir = opts.vault || defaultVaultDir();
+    const key = Vault.init(dir, opts.key || generateKey());
+    out(`Created a new encrypted vault in ${dir}\n\n`);
+    out('Your diary key (store it in a password manager — without it the diary is unreadable):\n\n');
+    out(`  ${key}\n\n`);
+    out('Then make it available to the CLI and your agent, e.g.:');
+    out(`  export DIARY_KEY='${key}'`);
+    out('or save it to a file readable only by you and set DIARY_KEY_FILE to its path.\n\n');
+    out(`Time zone for "today" is ${Vault.open(dir, key).config().timezone}; change it with "diary config timezone Europe/Warsaw".`);
+    out('Next: "diary install-hooks", then "diary sync" to commit the empty vault.');
+  },
+
+  async keygen() {
+    out(generateKey());
+  },
+
+  async status(pos, opts) {
+    const dir = opts.vault || defaultVaultDir();
+    out(`Vault:    ${dir}${Vault.exists(dir) ? '' : ' (not initialised — run "diary init")'}`);
+    const ks = loadKeyString();
+    if (!ks) out('Key:      not set (DIARY_KEY / DIARY_KEY_FILE)');
+    else {
+      try {
+        parseKey(ks);
+        if (Vault.exists(dir)) {
+          const v = Vault.open(dir, ks);
+          const entries = v.list();
+          out(`Key:      OK`);
+          out(`Files:    ${entries.filter((e) => e.kind === 'file').length} in ${entries.filter((e) => e.kind === 'folder').length} folders`);
+          const cfg = v.config();
+          out(`Today:    ${dayInfo(cfg).path} (${cfg.timezone})`);
+          v.close();
+        } else out('Key:      well-formed');
+      } catch (e) {
+        out(`Key:      ${e.message}`);
+      }
+    }
+    try {
+      const root = git.repoRoot(dir);
+      const hooks = execFileSync('git', ['config', '--get', 'core.hooksPath'], { cwd: root, encoding: 'utf8' }).trim();
+      out(`Hooks:    ${hooks === '.githooks' ? 'installed' : `not installed (run "diary install-hooks")`}`);
+      const st = execFileSync('git', ['status', '--porcelain', '--', path.relative(root, dir) || '.'], { cwd: root, encoding: 'utf8' });
+      out(`Git:      ${st.trim() ? `${st.trim().split('\n').length} uncommitted vault change(s) — run "diary sync"` : 'vault clean'}`);
+    } catch {
+      out('Hooks:    not installed (run "diary install-hooks")');
+    }
+  },
+
+  async context(pos, opts) {
+    const v = openVault(opts);
+    const cfg = v.config();
+    const today = dayInfo(cfg);
+    const days = Number(opts.days ?? cfg.recentDays ?? 7);
+    out('# Diary context\n\n');
+    out(`Now: ${today.date} ${today.time} (${today.timeZone})`);
+    out(`Today's entry: ${today.path}${v.stat(today.path) ? '' : ' (not created yet)'}\n\n`);
+    out('## Personal instructions (.diary/instructions.md)\n\n');
+    out(v.instructions().trim() || '(none)');
+    out('\n## Settings (.diary/config.json)\n\n');
+    out(JSON.stringify(cfg, null, 2));
+    const entries = v.list();
+    out('\n## Folders\n\n');
+    const folders = entries.filter((e) => e.kind === 'folder' && !isWithin(e.path, '.diary'));
+    out(folders.length ? folders.map((f) => `- ${f.path}/`).join('\n') : '(none yet)');
+    if (days > 0) {
+      const since = Date.now() - days * 864e5;
+      const recent = entries
+        .filter((e) => e.kind === 'file' && isText(e.mime) && !isWithin(e.path, '.diary') && Date.parse(e.updated) >= since)
+        .sort((a, b) => b.updated.localeCompare(a.updated))
+        .slice(0, Number(opts.limit ?? 20));
+      out(`\n## Entries updated in the last ${days} day(s)\n\n`);
+      if (!recent.length) out('(none)');
+      const maxChars = Number(opts['max-chars'] ?? 4000);
+      for (const e of recent) {
+        let text = v.readText(e.path);
+        if (text.length > maxChars) text = text.slice(0, maxChars) + `\n… [truncated, ${text.length} chars total — "diary cat ${e.path}"]`;
+        out(`\n----- ${e.path} (updated ${e.updated}) -----\n${text.trim()}`);
+      }
+    }
+    v.close();
+  },
+
+  async today(pos, opts) {
+    const v = openVault(opts);
+    const info = dayInfo(v.config(), opts.date || new Date());
+    if (opts.path) return out(info.path);
+    const st = v.stat(info.path);
+    out(`${info.path}${st ? '' : ' (not created yet)'}`);
+    if (st) out('\n' + v.readText(info.path));
+    v.close();
+  },
+
+  async note(pos, opts) {
+    const v = openVault(opts);
+    const text = textArg(pos, opts).trim();
+    const info = dayInfo(v.config(), opts.date || new Date());
+    ensureDaily(v, info);
+    const block = opts['no-time'] || !info.time ? text : `## ${info.time}\n\n${text}`;
+    v.appendText(info.path, block);
+    out(`Added to ${info.path}`);
+    v.close();
+  },
+
+  async write(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary write <path> [--text T]  (or text on stdin)');
+    const v = openVault(opts);
+    const p = pos[0];
+    let data;
+    if (opts.text !== undefined) data = Buffer.from(opts.text);
+    else {
+      data = readStdin();
+      if (!data) throw new UsageError('No content: use --text or pipe content on stdin.');
+    }
+    const meta = v.writeFile(p, data, { createOnly: !!opts['create-only'] });
+    out(`Wrote ${meta.path} (${fmtSize(meta.size)})`);
+    v.close();
+  },
+
+  async append(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary append <path> [text]  (or text on stdin)');
+    const v = openVault(opts);
+    const [p, ...rest] = pos;
+    const meta = v.appendText(p, textArg(rest, opts).trim());
+    out(`Appended to ${meta.path}`);
+    v.close();
+  },
+
+  async cat(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary cat <path>...');
+    const v = openVault(opts);
+    for (const p of pos) {
+      const { meta, data } = v.readFile(p);
+      if (!isText(meta.mime) && !opts.raw) {
+        out(`[${meta.path}: ${meta.mime}, ${fmtSize(meta.size)} — binary; use "diary export" to decrypt to a file]`);
+        continue;
+      }
+      if (pos.length > 1) out(`----- ${meta.path} -----`);
+      process.stdout.write(data);
+      if (pos.length > 1 && !data.toString('utf8').endsWith('\n')) out();
+    }
+    v.close();
+  },
+
+  async attach(pos, opts) {
+    if (pos.length < 2) throw new UsageError('Usage: diary attach <local-file>... <diary-folder-or-path>');
+    const v = openVault(opts);
+    const dest = normalizePath(pos[pos.length - 1]);
+    const srcs = pos.slice(0, -1);
+    const st = v.stat(dest);
+    const destIsFolder = srcs.length > 1 || (st && st.kind === 'folder') || pos[pos.length - 1].endsWith('/') || !/\.[A-Za-z0-9]+$/.test(dest);
+    for (const src of srcs) {
+      const target = destIsFolder ? `${dest}/${path.basename(src)}` : dest;
+      const data = fs.readFileSync(src);
+      const meta = v.writeFile(target, data, { createOnly: !opts.force });
+      out(`Encrypted ${src} → ${meta.path} (${fmtSize(meta.size)})`);
+      if (opts.move) {
+        fs.rmSync(src);
+        out(`Removed plaintext ${src}`);
+      } else if (insideProject(src)) {
+        err(`warning: ${src} is a plaintext file inside the project. Delete it (or use --move).`);
+      }
+      data.fill(0);
+    }
+    v.close();
+  },
+
+  async ls(pos, opts) {
+    const v = openVault(opts);
+    const folder = normalizePath(pos[0] || '', { allowRoot: true });
+    const entries = v.list();
+    const st = v.stat(folder);
+    if (!st) throw new VaultError(`No such folder: ${folder}`, 'notfound');
+    let list = opts.recursive
+      ? entries.filter((e) => e.path !== folder && isWithin(e.path, folder))
+      : children(entries, folder);
+    if (st.kind === 'file') list = [st];
+    if (opts.json) {
+      out(JSON.stringify(list.map(({ path: p, kind, mime, size, created, updated }) => ({ path: p, kind, mime, size, created, updated })), null, 2));
+    } else {
+      for (const e of list) {
+        const name = opts.recursive ? e.path : basename(e.path);
+        out(e.kind === 'folder' ? `${name}/` : `${name}  ${fmtSize(e.size)}  ${e.updated?.slice(0, 16).replace('T', ' ')}`);
+      }
+      if (!list.length) out('(empty)');
+    }
+    v.close();
+  },
+
+  async tree(pos, opts) {
+    const v = openVault(opts);
+    const folder = normalizePath(pos[0] || '', { allowRoot: true });
+    out(folder ? `${folder}/` : '.');
+    const lines = renderTree(v.list(), folder);
+    out(lines.length ? lines.join('\n') : '(empty)');
+    v.close();
+  },
+
+  async recent(pos, opts) {
+    const v = openVault(opts);
+    const list = v.list()
+      .filter((e) => e.kind === 'file' && !isWithin(e.path, '.diary'))
+      .sort((a, b) => b.updated.localeCompare(a.updated))
+      .slice(0, Number(opts.limit || 15));
+    for (const e of list) out(`${e.updated.slice(0, 16).replace('T', ' ')}  ${e.path}`);
+    if (!list.length) out('(no entries yet)');
+    v.close();
+  },
+
+  async search(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary search <query>');
+    const v = openVault(opts);
+    const res = v.search(pos.join(' '), { regex: !!opts.regex, folder: opts.in ? normalizePath(opts.in) : '' });
+    if (opts.json) out(JSON.stringify(res, null, 2));
+    else {
+      for (const r of res) out(r.line ? `${r.path}:${r.line}: ${r.snippet}` : `${r.path} (name match)`);
+      if (!res.length) out('No matches.');
+    }
+    v.close();
+  },
+
+  async mkdir(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary mkdir <folder>');
+    const v = openVault(opts);
+    for (const p of pos) out(`Created ${v.mkdir(p).path}/`);
+    v.close();
+  },
+
+  async mv(pos, opts) {
+    if (pos.length !== 2) throw new UsageError('Usage: diary mv <from> <to>');
+    const v = openVault(opts);
+    v.move(pos[0], pos[1], { overwrite: !!opts.force });
+    out(`Moved ${normalizePath(pos[0])} → ${normalizePath(pos[1])}`);
+    v.close();
+  },
+
+  async rm(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary rm <path> [-r]');
+    const v = openVault(opts);
+    for (const p of pos) {
+      v.remove(p, { recursive: !!opts.recursive });
+      out(`Deleted ${normalizePath(p)}`);
+    }
+    v.close();
+  },
+
+  async sync(pos, opts) {
+    const dir = opts.vault || defaultVaultDir();
+    git.sync(dir, { push: !opts['no-push'], message: opts.message || 'Update diary', log: out });
+  },
+
+  async serve(pos, opts) {
+    const { startServer } = await import('./server.js');
+    await startServer({
+      vaultDir: opts.vault || defaultVaultDir(),
+      keyString: loadKeyString(),
+      port: Number(opts.port || process.env.DIARY_PORT || 4321),
+      host: opts.host || '127.0.0.1',
+      allowRemote: !!opts['allow-remote'],
+      open: !!opts.open,
+    });
+  },
+
+  async verify(pos, opts) {
+    const v = openVault(opts);
+    const res = v.verify({ fix: !!opts.fix });
+    out(`Checked ${res.files} file(s).`);
+    for (const p of res.problems) out(`problem: ${p}`);
+    if (res.orphans.length) out(`${res.orphans.length} orphaned content blob(s)${opts.fix ? ' removed' : ' (run with --fix to remove)'}`);
+    if (res.temps.length) out(`${res.temps.length} temp file(s)${opts.fix ? ' removed' : ' (run with --fix to remove)'}`);
+    if (!res.problems.length) out('All good.');
+    v.close();
+    if (res.problems.length) process.exitCode = 1;
+  },
+
+  async check(pos, opts) {
+    const res = checkVaultFormat(opts.vault || defaultVaultDir());
+    for (const p of res.problems) err(`problem: ${p}`);
+    out(`${res.files} blob(s) checked, ${res.problems.length} problem(s).`);
+    if (res.problems.length) process.exitCode = 1;
+  },
+
+  async 'rotate-key'(pos, opts) {
+    const v = openVault(opts);
+    const newKey = v.rotateKey(opts.key || generateKey());
+    v.close();
+    out('Re-encrypted the whole vault with a new key:\n\n');
+    out(`  ${newKey}\n\n`);
+    out('Update DIARY_KEY everywhere (password manager, shell, cloud agent settings), then run "diary sync".');
+    out('Note: old versions in git history are still encrypted with the OLD key. If the old key leaked,');
+    out('see SECURITY.md ("If your key leaks") about rewriting history.');
+  },
+
+  async import(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary import <dir|file> [diary-folder]');
+    const v = openVault(opts);
+    const base = normalizePath(pos[1] || '', { allowRoot: true });
+    const files = collectLocalFiles(pos[0]);
+    let n = 0;
+    for (const f of files) {
+      const target = base ? `${base}/${f.rel}` : f.rel;
+      try {
+        const data = fs.readFileSync(f.abs);
+        v.writeFile(target, data, { createOnly: !opts.force });
+        data.fill(0);
+        n++;
+        if (opts.verbose) out(`+ ${target}`);
+      } catch (e) {
+        err(`skipped ${f.rel}: ${e.message}`);
+      }
+    }
+    out(`Imported ${n} of ${files.length} file(s)${base ? ` into ${base}/` : ''}.`);
+    out('The original plaintext files were left untouched — delete them yourself if they should not stay around.');
+    v.close();
+  },
+
+  async export(pos, opts) {
+    if (pos.length !== 2) throw new UsageError('Usage: diary export <diary-path> <local-output-path>');
+    const v = openVault(opts);
+    const src = normalizePath(pos[0], { allowRoot: true });
+    const dst = path.resolve(pos[1]);
+    if (insideProject(dst) && !opts.force) {
+      throw new UsageError('Refusing to write decrypted files inside the project (they could be committed). Use --force to override.');
+    }
+    const st = v.stat(src);
+    if (!st) throw new VaultError(`No such file or folder: ${src}`, 'notfound');
+    const files = st.kind === 'file' ? [st] : v.list().filter((e) => e.kind === 'file' && isWithin(e.path, src));
+    for (const e of files) {
+      const rel = st.kind === 'file' ? '' : src ? e.path.slice(src.length + 1) : e.path;
+      const target = st.kind === 'file' ? dst : path.join(dst, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, v.readFile(e.path).data, { mode: 0o600 });
+    }
+    out(`Exported ${files.length} decrypted file(s) to ${dst}`);
+    v.close();
+  },
+
+  async config(pos, opts) {
+    const v = openVault(opts);
+    const cfg = v.config();
+    if (!pos.length) {
+      out(JSON.stringify(cfg, null, 2));
+      return v.close();
+    }
+    if (pos.length !== 2) throw new UsageError('Usage: diary config [<key> <value>]');
+    const [k, raw] = pos;
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(k)) throw new UsageError('Invalid config key.');
+    let val = raw;
+    try {
+      val = JSON.parse(raw);
+    } catch { /* keep as string */ }
+    if (k === 'timezone') {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: val });
+      } catch {
+        throw new UsageError(`Unknown time zone "${val}" (use an IANA name like Europe/Warsaw).`);
+      }
+    }
+    cfg[k] = val;
+    v.writeFile(CONFIG_PATH, Buffer.from(JSON.stringify(cfg, null, 2) + '\n'));
+    out(`Set ${k} = ${JSON.stringify(val)}`);
+    v.close();
+  },
+
+  async 'install-hooks'() {
+    const root = projectRoot();
+    execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: root });
+    try {
+      fs.chmodSync(path.join(root, '.githooks', 'pre-commit'), 0o755);
+    } catch { /* ignore */ }
+    out('Installed: git now runs .githooks/pre-commit, which blocks plaintext from being committed.');
+  },
+
+  async help() {
+    out(HELP);
+  },
+};
+
+const ALIASES = { add: 'note', show: 'cat', read: 'cat', list: 'ls', find: 'search', move: 'mv', delete: 'rm', del: 'rm', web: 'serve', '--help': 'help', '-h': 'help' };
+
+const OPTIONS = {
+  text: { type: 'string', short: 't' },
+  vault: { type: 'string' },
+  key: { type: 'string' },
+  days: { type: 'string' },
+  limit: { type: 'string' },
+  'max-chars': { type: 'string' },
+  date: { type: 'string' },
+  port: { type: 'string', short: 'p' },
+  host: { type: 'string' },
+  message: { type: 'string', short: 'm' },
+  in: { type: 'string' },
+  recursive: { type: 'boolean', short: 'r' },
+  json: { type: 'boolean' },
+  regex: { type: 'boolean' },
+  force: { type: 'boolean', short: 'f' },
+  move: { type: 'boolean' },
+  fix: { type: 'boolean' },
+  raw: { type: 'boolean' },
+  path: { type: 'boolean' },
+  open: { type: 'boolean' },
+  verbose: { type: 'boolean', short: 'v' },
+  'create-only': { type: 'boolean' },
+  'no-time': { type: 'boolean' },
+  'no-push': { type: 'boolean' },
+  'allow-remote': { type: 'boolean' },
+};
+
+export async function main(argv = process.argv.slice(2)) {
+  const [cmdRaw, ...rest] = argv;
+  const name = ALIASES[cmdRaw] || cmdRaw || 'help';
+  const cmd = commands[name];
+  if (!cmd) {
+    err(`Unknown command "${cmdRaw}".\n`);
+    err(HELP);
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const { values, positionals } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true });
+    if (values.key && name !== 'init' && name !== 'rotate-key') throw new UsageError('--key is only accepted by init and rotate-key.');
+    await cmd(positionals, values);
+  } catch (e) {
+    if (e instanceof UsageError || e instanceof VaultError || e instanceof PathError || e instanceof DiaryKeyError || e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || e.code === 'ENOENT') {
+      err(`diary: ${e.message}`);
+      process.exitCode = e instanceof UsageError ? 2 : 1;
+    } else {
+      err(`diary: unexpected error: ${e.stack || e.message}`);
+      process.exitCode = 1;
+    }
+  }
+}
+
+export { mimeFor, CONFIG_PATH, INSTRUCTIONS_PATH };
