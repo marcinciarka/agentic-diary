@@ -1187,3 +1187,14 @@ describe('checkVaultFormat: fixed files and structure', () => {
     assert.ok(r.problems.length >= 1);
   });
 });
+
+test('search: all words must occur in the file, in any order', () => {
+  const { vault } = initVault();
+  vault.writeFile('a.md', Buffer.from('Lunch with Anna\nat the new café\n'));
+  vault.writeFile('b.md', Buffer.from('Anna only\n'));
+  const res = vault.search('café anna');
+  assert.deepEqual([...new Set(res.map((r) => r.path))], ['a.md']);
+  assert.deepEqual(res.map((r) => r.line), [1, 2]);
+  assert.equal(vault.search('anna').filter((r) => r.line).length, 2);
+  assert.deepEqual(vault.search('   '), []);
+});

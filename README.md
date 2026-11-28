@@ -149,7 +149,7 @@ diary attach <file>... <dest>     encrypt local files into the diary            
 diary ls [folder] [-r] [--json]   list
 diary tree [folder]               folder tree
 diary recent [--limit N]          recently changed files
-diary search <text> [--regex] [--in folder]   case-insensitive phrase search
+diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1

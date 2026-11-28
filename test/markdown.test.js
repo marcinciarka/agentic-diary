@@ -143,6 +143,26 @@ test('links and autolinks', () => {
   assert.equal(md('[outer [inner](a.md)](b.md)'), '<p><a href="b.md">outer [inner](a.md)</a></p>');
 });
 
+test('query strings with &name are not entity-decoded', () => {
+  assert.equal(md('[q](https://x.org/?a=1&num=10&lt=2)'),
+    '<p><a href="https://x.org/?a=1&amp;num=10&amp;lt=2" target="_blank" rel="noopener noreferrer">q</a></p>');
+  assert.equal(md('[q](https://x.org/?a=1&amp;b=2)'),
+    '<p><a href="https://x.org/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">q</a></p>');
+  // Callback results are not decoded a second time.
+  const out = md('[q](a.md)', { resolveLink: () => ({ href: '#/a&amp;b.md' }) });
+  assert.equal(out, '<p><a href="#/a&amp;amp;b.md">q</a></p>');
+});
+
+test('long and odd bare URLs', () => {
+  assert.equal(md('http:///x'), '<p>http:///x</p>');
+  const long = md('https://a' + 'b'.repeat(5000));
+  assert.ok(long.startsWith('<p><a href="https://abbb'));
+  assert.equal(md('(see http://a.b/c))'),
+    '<p>(see <a href="http://a.b/c" target="_blank" rel="noopener noreferrer">http://a.b/c</a>))</p>');
+  assert.equal(md('http://a.b/(x)'),
+    '<p><a href="http://a.b/(x)" target="_blank" rel="noopener noreferrer">http://a.b/(x)</a></p>');
+});
+
 test('images', () => {
   assert.equal(md('![a cat](cat.jpg "Cat")'), '<p><img src="cat.jpg" alt="a cat" title="Cat" loading="lazy"></p>');
   assert.equal(md('![x](https://tracker.example/p.gif)'),
@@ -336,12 +356,18 @@ test('pathological inputs render fast', () => {
     escapes: '\\'.repeat(N),
     newlines: 'a  \n'.repeat(N / 4),
     fences: '```\n'.repeat(N / 4),
+    bareUrlParens: 'http://a' + ')'.repeat(N),
+    bareUrlSlashes: 'http:///'.repeat(N / 8),
+    bareUrlRepeat: 'http://a/'.repeat(N / 9),
+    bareUrlLong: 'https://a' + 'b'.repeat(N),
+    bareUrlControl: ('https://a\u0001b ').repeat(N / 12),
   };
   for (const [name, src] of Object.entries(inputs)) {
     const t0 = performance.now();
     const out = md(src);
     const ms = performance.now() - t0;
-    assert.ok(ms < 1500, `${name} took ${ms.toFixed(0)} ms`);
+    const limit = name.startsWith('bareUrl') ? 200 : 1500;
+    assert.ok(ms < limit, `${name} took ${ms.toFixed(0)} ms`);
     assert.equal(typeof out, 'string');
   }
 });

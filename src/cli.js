@@ -31,7 +31,7 @@ Everyday
   ls [folder] [-r] [--json]   List a folder (-r recursive)
   tree [folder]               Show the folder tree
   recent [--limit N]          Recently updated files
-  search <text> [--regex] [--in folder]   Case-insensitive phrase search (or a regex)
+  search <text> [--regex] [--in folder]   Files containing all the words (case-insensitive), or a --regex
 
 Organising
   mkdir <folder>              Create a folder (parents too)

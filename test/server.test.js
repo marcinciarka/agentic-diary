@@ -519,14 +519,15 @@ describe('API', () => {
     }
   });
 
-  test('SVG is served as an image with the sandbox CSP', async () => {
+  test('SVG (scriptable) is served only as a sandboxed octet-stream download', async () => {
     const s = await start();
     const cookie = await login(s);
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
     await put(s, cookie, 'pics/a.svg', svg);
     const r = await get(s, cookie, 'pics/a.svg');
     assert.equal(r.status, 200);
-    assert.equal(r.headers['content-type'], 'image/svg+xml');
+    assert.equal(r.headers['content-type'], 'application/octet-stream');
+    assert.match(r.headers['content-disposition'], /^attachment;/);
     assert.match(r.headers['content-security-policy'], /^sandbox;/);
     assert.equal(r.headers['x-content-type-options'], 'nosniff');
     assert.equal(r.text, svg);

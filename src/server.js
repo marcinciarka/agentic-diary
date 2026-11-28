@@ -80,6 +80,7 @@ function baseHeaders(extra = {}) {
     'Cross-Origin-Resource-Policy': 'same-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
     'Cache-Control': 'no-store',
+    'X-DNS-Prefetch-Control': 'off',
     ...extra,
   };
 }
@@ -292,7 +293,8 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
         let type = meta.mime;
         const headers = { 'Content-Security-Policy': FILE_CSP, 'X-Diary-Rev': meta.rev };
         if (isText(type)) type = 'text/plain; charset=utf-8';
-        else if (!(isSafeInlineImage(type) || type === 'image/svg+xml' || /^(audio|video)\//.test(type))) {
+        // SVG (scriptable), HTML, PDF and anything unknown are download-only.
+        else if (!(isSafeInlineImage(type) || /^(audio|video)\//.test(type))) {
           type = 'application/octet-stream';
           const name = meta.path.split('/').pop().replace(/[^\w.\- ]/g, '_');
           headers['Content-Disposition'] = `attachment; filename="${name}"`;

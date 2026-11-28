@@ -525,11 +525,15 @@ export class Vault {
     }
   }
 
-  /** Case-insensitive full-text search over text files. */
+  /**
+   * Case-insensitive full-text search over text files. A file matches when it
+   * contains every word of the query (in any order); the lines containing any
+   * of the words are returned. With regex: true the query is one pattern.
+   */
   search(query, { folder = '', limit = 200, regex = false } = {}) {
-    if (!query) return [];
+    if (!query || !query.trim()) return [];
     const re = regex ? new RegExp(query, 'i') : null;
-    const q = query.toLowerCase();
+    const words = regex ? [] : [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
     const results = [];
     for (const e of this.list()) {
       if (e.kind !== 'file' || !isText(e.mime) || !isWithin(e.path, folder)) continue;
@@ -539,12 +543,16 @@ export class Vault {
       } catch {
         continue;
       }
-      if (!re && e.path.toLowerCase().includes(q)) {
-        results.push({ path: e.path, line: 0, snippet: e.path });
+      const lower = text.toLowerCase();
+      const pathLower = e.path.toLowerCase();
+      if (!re) {
+        if (!words.every((w) => lower.includes(w) || pathLower.includes(w))) continue;
+        if (words.some((w) => pathLower.includes(w))) results.push({ path: e.path, line: 0, snippet: e.path });
       }
       const lines = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
-        if (re ? re.test(lines[i]) : lines[i].toLowerCase().includes(q)) {
+        const l = lines[i].toLowerCase();
+        if (re ? re.test(lines[i]) : words.some((w) => l.includes(w))) {
           results.push({ path: e.path, line: i + 1, snippet: lines[i].trim().slice(0, 300) });
           if (results.length >= limit) return results;
         }
