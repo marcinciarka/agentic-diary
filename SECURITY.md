@@ -18,11 +18,16 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 
 ## What is still visible to someone with the repository
 
-* **The number of blobs**: roughly how many files and folders you have.
-* **Approximate sizes**: Padmé padding hides exact sizes, but a 4 MB photo still
-  looks different from a 2 KB note.
-* **When you write**: git commit timestamps and which blobs changed together.
-  If that matters, commit less often or in batches.
+* **The number of blobs**: how many files + folders you have in total (each
+  has one fixed-size metadata blob; files also have a content blob).
+* **Approximate content sizes**: Padmé padding hides exact sizes, but a 4 MB
+  photo still looks different from a 2 KB note.
+* **When you write and how much**: git commit timestamps, and which blobs a
+  commit added and removed. Each write replaces a file's metadata and content
+  blobs with new random ids (nothing keeps an identity across commits), but a
+  commit that removes one content blob and adds a slightly larger one still
+  suggests "one file was edited and grew". Batch writes (`diary sync` less often)
+  if that matters to you.
 * **That you use agentic-diary**: the code is in the repo.
 
 ## Cryptography
@@ -36,6 +41,8 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 * Because the key is random rather than password-derived, brute force is not a
   realistic attack. The flip side: **if you lose the key, the diary is gone.**
   Keep it in a password manager.
+* Decrypted metadata is schema-validated before use, so even a buggy client
+  holding the key cannot make another client touch files outside the vault.
 
 ### Known limitations
 
@@ -61,10 +68,26 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)
   environment.
+* **Branch names, pull requests, session titles**: some agent platforms name
+  branches/PRs after your first message — which is diary content. In a public
+  repository those names are public. The agent instructions forbid putting
+  content there, but platform-generated names are outside their control:
+  prefer a **private** repository when you write from cloud sessions, and
+  merge work branches without opening descriptive PRs.
+* **Agent permissions**: `.claude/settings.json` pre-approves only diary
+  commands that read or add content. `attach`, `mv`, `rm`, `export` and
+  `rotate-key` still ask. `attach` refuses system, hidden and key files unless
+  `--any-path` is given, and the CLI drops `DIARY_KEY` from its environment
+  before starting any other program. A permission allow-list is not a
+  sandbox, though: an agent that can run arbitrary shell commands can read
+  its own environment, including the key.
 * **Web app**: decrypts on your machine and listens on `127.0.0.1` only.
-  * Access needs a session obtained through the link printed at startup
-    (256-bit token) or by entering the key.
-  * Cookies are HttpOnly and SameSite=Strict.
+  * Access needs a session token obtained through the link printed at startup
+    (single use, valid 10 minutes) or by entering the key.
+  * The token is sent as a bearer header and kept in `sessionStorage`. No
+    cookies are used, because browsers share cookies between all ports of
+    `127.0.0.1`, and any other local web server could receive them. Lock ends
+    every session.
   * The Host header is checked against an allow-list (DNS rebinding).
   * Mutating requests must be same-origin and carry a custom header (CSRF).
   * A strict Content-Security-Policy is applied and nothing is loaded from
@@ -78,13 +101,23 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 
 ## Guard rails against accidental plaintext
 
-* `.gitignore` is an allow-list: a photo or note dropped anywhere in the
-  project is ignored by git.
-* `vault/.gitignore` admits only blob-shaped names.
-* `diary install-hooks` enables a pre-commit hook. It rejects any staged vault
-  file that isn't a well-formed encrypted blob, and any file outside the known
-  project files.
-* CI runs `diary check` on every push.
+* `.gitignore` is an allow-list: a file dropped in the project root is ignored,
+  and media/document types (`*.jpg`, `*.pdf`, …) are ignored everywhere.
+* `vault/.gitignore` admits only names of exactly 32 hex characters plus the
+  fixed marker files.
+* `diary sync` runs the same staged-content check as the pre-commit hook
+  before committing (so it protects fresh clones where no hook is installed).
+  When the key is available it also verifies that every new blob decrypts
+  with it. It refuses to push if the key was rotated on another device, and
+  refuses to pull changes to the software itself unless you pass
+  `--allow-code-changes`, so a compromised writer can't silently get code run
+  on your computer.
+* `diary install-hooks` (also enabled automatically by the first
+  `diary sync`) adds a pre-commit hook for manual commits. It accepts only
+  well-formed blobs and exact marker files in the vault, and only known
+  code-like project files outside it.
+* CI runs `diary check` on every push. That is a last line of defence: by
+  then, the commit is already public.
 * `diary export` refuses to write decrypted files inside the project.
 * `diary attach --move` deletes the plaintext original after encrypting it.
 * `diary sync` stages only `vault/` and commits with the content-free message
@@ -92,18 +125,26 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 
 ## If your key leaks
 
-1. Run `diary rotate-key` and update `DIARY_KEY` everywhere. Then run
-   `diary sync`.
-2. Old commits are still encrypted with the **old** key, so anyone holding the
-   old key and the history can read past states. To remove them, rewrite
-   history, for example by starting a fresh repository from the current state:
+1. First stop or update every device and cloud environment that uses the
+   key, so nothing keeps writing with it.
+2. Run `diary rotate-key`, store the new key, update `DIARY_KEY` everywhere,
+   then run `diary sync`. A device that later tries to sync entries made with
+   the old key is stopped. `diary recover --old-key-file <file>` re-encrypts
+   those entries under the new key.
+3. Old commits are still encrypted with the **old** key, so anyone holding the
+   old key and the history can read past states. Force-pushing a rewritten
+   history is **not enough**: GitHub keeps old commits reachable by their
+   SHA, and through pull request refs and forks. Delete the repository and
+   create a new one from the current state:
 
    ```sh
-   git checkout --orphan fresh && git add -A && git commit -m "Diary"
-   git branch -D main && git branch -m main && git push -f origin main
+   rm -rf .git && git init && git add -A && git commit -m "Diary"
+   # create a NEW empty repository, then:
+   git remote add origin <new-url> && git push -u origin main
    ```
 
-   Forks, clones and caches made before that may still hold the old history.
+   For a public repository, also ask GitHub Support to purge cached views.
+   Clones made before that may still hold the old history.
 
 ## Reporting a vulnerability
 

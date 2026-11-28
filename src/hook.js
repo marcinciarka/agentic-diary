@@ -1,42 +1,103 @@
-// Implementation of .githooks/pre-commit (see that file).
+// Staged-changes guard: used by .githooks/pre-commit AND by `diary sync`
+// (so it protects even where the hook is not installed, e.g. a fresh clone in
+// a cloud sandbox). Refuses anything that could publish unencrypted data:
+//   1. every staged file under vault/ must be an encrypted blob or one of the
+//      fixed plaintext files with exactly the expected content
+//   2. outside the vault only known project files with code-like extensions
+//   3. only regular files (no symlinks, submodules or executables in vault/)
+
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { looksLikeBlob } from './crypto.js';
 
 const ID = /^[0-9a-f]{32}$/;
-// Project files that are allowed to be plaintext.
-const CODE_PATHS = /^(src|bin|test|web|docs|\.github|\.githooks|\.claude)\//;
+const CODE_DIRS = /^(src|bin|test|web|docs|\.github|\.githooks|\.claude\/skills)\//;
+const CODE_EXT = /\.(js|mjs|cjs|json|md|css|html|svg|yml|yaml|txt)$/i;
 const ROOT_FILES = new Set([
-  '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md', 'CLAUDE.md', 'AGENTS.md', 'LICENSE', 'diary',
+  '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md', 'CLAUDE.md', 'AGENTS.md',
+  'LICENSE', 'diary', '.claude/settings.json',
 ]);
+const EXTENSIONLESS_OK = /^\.githooks\/[a-z-]+$/;
 
-function git(args, opts = {}) {
-  return execFileSync('git', args, { encoding: opts.encoding ?? 'utf8', maxBuffer: 1 << 30 });
+function gitIn(root, args, encoding = 'utf8') {
+  return execFileSync('git', args, { cwd: root, encoding, maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-const staged = git(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']).split('\0').filter(Boolean);
-const problems = [];
-
-for (const f of staged) {
-  if (f.startsWith('vault/')) {
-    const rest = f.slice('vault/'.length);
-    if (rest === 'vault.json' || rest === '.gitignore' || rest === 'm/.gitkeep' || rest === 'd/.gitkeep') continue;
-    const m = /^(?:(m|d)\/([^/]+)|(keycheck))$/.exec(rest);
-    if (!m || (m[2] && !ID.test(m[2]))) {
-      problems.push(`${f}: unexpected file inside the vault`);
+/**
+ * Check the index of the repository at `root`.
+ * @param {object} [opts]
+ * @param {string} [opts.vaultPrefix] path of the vault relative to root ("vault")
+ * @param {(fixedName: string) => string|null} [opts.expectedFixed] expected content of vault.json/.gitignore
+ * @returns {string[]} problems
+ */
+export function checkStaged(root, { vaultPrefix = 'vault', expectedFixed = () => null } = {}) {
+  // --raw -z: ":<oldmode> <newmode> <oldsha> <newsha> <status>\0<path>\0"
+  const raw = gitIn(root, ['diff', '--cached', '--raw', '-z', '--no-renames', '--diff-filter=d']);
+  const fields = raw.split('\0');
+  const problems = [];
+  const vp = vaultPrefix.replace(/\/$/, '') + '/';
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const info = fields[i];
+    const f = fields[i + 1];
+    if (!info.startsWith(':')) continue;
+    const newMode = info.slice(1).split(' ')[1];
+    if (f.startsWith(vp)) {
+      if (newMode !== '100644') {
+        problems.push(`${f}: not a regular file (mode ${newMode})`);
+        continue;
+      }
+      const rest = f.slice(vp.length);
+      const blob = () => gitIn(root, ['show', `:${f}`], 'buffer');
+      if (rest === 'vault.json' || rest === '.gitignore') {
+        const expected = expectedFixed(rest);
+        if (expected !== null && blob().toString('utf8') !== expected) problems.push(`${f}: unexpected content`);
+        continue;
+      }
+      if (rest === 'm/.gitkeep' || rest === 'd/.gitkeep') {
+        if (blob().length !== 0) problems.push(`${f}: must be empty`);
+        continue;
+      }
+      const m = /^(?:(m|d)\/([^/]+)|(keycheck))$/.exec(rest);
+      if (!m || (m[2] && !ID.test(m[2]))) {
+        problems.push(`${f}: unexpected file inside the vault`);
+        continue;
+      }
+      if (!looksLikeBlob(blob())) problems.push(`${f}: is NOT an encrypted blob`);
       continue;
     }
-    const blob = git(['show', `:${f}`], { encoding: 'buffer' });
-    if (!looksLikeBlob(blob)) problems.push(`${f}: is NOT an encrypted blob`);
-    continue;
+    if (newMode === '160000' || newMode === '120000') {
+      problems.push(`${f}: submodules and symlinks are not allowed`);
+      continue;
+    }
+    if (ROOT_FILES.has(f)) continue;
+    if (CODE_DIRS.test(f) && (CODE_EXT.test(f) || EXTENSIONLESS_OK.test(f))) continue;
+    problems.push(`${f}: not a known project file (could be unencrypted diary data)`);
   }
-  if (CODE_PATHS.test(f) || ROOT_FILES.has(f)) continue;
-  problems.push(`${f}: file outside the vault and the project code`);
+  return problems;
 }
 
-if (problems.length && process.env.DIARY_ALLOW_PLAINTEXT !== '1') {
-  process.stderr.write('\n✋ agentic-diary: commit blocked — it could publish unencrypted data:\n\n');
-  for (const p of problems) process.stderr.write(`   ${p}\n`);
-  process.stderr.write('\nPut diary content into the vault with "diary attach" / "diary write" instead.\n');
-  process.stderr.write('If this is an intentional change to the project itself, re-run with DIARY_ALLOW_PLAINTEXT=1.\n\n');
-  process.exit(1);
+/** List of vault blob paths added/modified in the index (for key checks in sync). */
+export function stagedVaultBlobs(root, vaultPrefix = 'vault') {
+  const out = gitIn(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=AM', '--', vaultPrefix]);
+  return out.split('\0').filter(Boolean);
+}
+
+export function readStaged(root, file) {
+  return gitIn(root, ['show', `:${file}`], 'buffer');
+}
+
+// Run as the git hook.
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const { VAULT_GITIGNORE, FORMAT } = await import('./vault.js');
+  const root = gitIn(process.cwd(), ['rev-parse', '--show-toplevel']).trim();
+  const problems = checkStaged(root, {
+    expectedFixed: (n) => (n === '.gitignore' ? VAULT_GITIGNORE : JSON.stringify(FORMAT, null, 2) + '\n'),
+  });
+  if (problems.length && process.env.DIARY_ALLOW_PLAINTEXT !== '1') {
+    process.stderr.write('\n✋ agentic-diary: commit blocked — it could publish unencrypted data:\n\n');
+    for (const p of problems) process.stderr.write(`   ${p}\n`);
+    process.stderr.write('\nPut diary content into the vault with "diary attach" / "diary write" instead.\n');
+    process.stderr.write('If this is an intentional change to the project itself, re-run with DIARY_ALLOW_PLAINTEXT=1.\n\n');
+    process.exit(1);
+  }
 }

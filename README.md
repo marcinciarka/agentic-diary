@@ -106,7 +106,16 @@ instructions in the web app, or with
    `/diary <what happened>`.
 
 If the session is only allowed to push to a work branch, merge that branch
-(or its pull request) into your main branch afterwards.
+into your main branch afterwards.
+
+> **Photos from your phone:** the agent can encrypt a photo only if it
+> receives it as a file. If your client only shows images to the model, add
+> photos later through the web app's Upload or image paste.
+
+> **Use a private repository for cloud sessions.** Some platforms
+> automatically name branches, pull requests or session titles after your
+> first message, and that is diary content. Encryption can't protect names the
+> platform generates outside the repository.
 
 ## Reading: the web app
 
@@ -114,8 +123,8 @@ If the session is only allowed to push to a work branch, merge that branch
 ./diary serve           # → prints http://127.0.0.1:4321/auth?token=…
 ```
 
-Open the printed link. It signs you in for that run of the server. You can
-also open `http://127.0.0.1:4321` and paste your key. With no `DIARY_KEY` set,
+Open the printed link. It signs you in, and works once within 10 minutes.
+After that, open `http://127.0.0.1:4321` and paste your key. With no `DIARY_KEY` set,
 the server starts locked and unlocks only in the browser.
 
 You get a folder tree, Today, search, a markdown editor with live preview,
@@ -138,10 +147,10 @@ diary tree [folder]               folder tree
 diary recent [--limit N]          recently changed files
 diary search <query> [--regex] [--in folder]
 diary mkdir | mv | rm [-r]        organise
-diary sync [--no-push]            commit the vault (content-free message) and push
+diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
 diary config [key value]          settings: timezone, dailyPath, locale, recentDays
-diary status | verify [--fix] | check | rotate-key | import | export | install-hooks | keygen
+diary status | verify [--fix] | check | rotate-key | recover | import | export | install-hooks | keygen
 ```
 
 `./diary` works without installing anything. To get a global `diary`

@@ -33,6 +33,9 @@ function safeZone(tz) {
 export function dayInfo(config, when = new Date()) {
   const timeZone = safeZone(config.timezone || 'UTC');
   let y, mo, d, time;
+  if (typeof when === 'string' && !/^(\d{4}-\d{2}-\d{2}|today|yesterday)$/.test(when)) {
+    throw new RangeError(`Invalid date "${when}": use YYYY-MM-DD, "today" or "yesterday".`);
+  }
   if (typeof when === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(when)) {
     [y, mo, d] = when.split('-');
     time = null;
@@ -48,7 +51,7 @@ export function dayInfo(config, when = new Date()) {
   const iso = `${y}-${mo}-${d}`;
   // Noon UTC avoids the weekday shifting across zones.
   const noon = new Date(`${iso}T12:00:00Z`);
-  if (Number.isNaN(noon.getTime())) throw new Error(`Invalid date: ${iso}`);
+  if (Number.isNaN(noon.getTime()) || noon.toISOString().slice(0, 10) !== iso) throw new RangeError(`Invalid date: ${iso}`);
   let heading;
   try {
     heading = new Intl.DateTimeFormat(config.locale || 'en-GB', {

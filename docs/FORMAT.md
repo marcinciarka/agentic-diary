@@ -47,7 +47,9 @@ offset  length  field
   Renaming a blob, moving it between `m/` and `d/`, or editing the header makes
   authentication fail.
 * Plaintext before encryption: `u32be(len) || payload || zero padding`, where
-  the total size is `padme(len + 4)` (minimum 256 bytes):
+  the total size is `padme(len + 4)` (minimum 256 bytes; **metadata blobs are
+  always padded to at least 2048 bytes**, so with paths limited to 1024 UTF-8
+  bytes every metadata blob has the same size):
 
   ```
   padme(L): if L <= 256 return 256
@@ -76,15 +78,17 @@ UTF-8 JSON:
 {"v":1,"kind":"folder","path":"journal/2026","created":"…","updated":"…"}
 ```
 
-* `path` — `/`-separated, NFC, no empty, `.` or `..` segments, no control
-  characters or `\ : * ? " < > |`.
+* `path` — `/`-separated, NFC, at most 1024 UTF-8 bytes, no empty, `.` or `..`
+  segments, no control/invisible/bidi characters, no `\ : * ? " < > |`, no
+  Windows reserved names. Readers reject metadata that violates the schema.
 * `rev` changes on every write; the web UI uses it for optimistic locking.
 * Folders implied by file paths are valid even without a folder entry.
 
 ## Data payload (`d/<id>`)
 
-The raw file bytes. Each write creates a new data blob with a new id, writes
-the metadata, then deletes the previous data blob.
+The raw file bytes. Each write creates a new data blob AND a new metadata
+blob, both with fresh ids, then deletes the previous ones, so no blob keeps an
+identity across commits.
 
 ## Concurrent edits
 

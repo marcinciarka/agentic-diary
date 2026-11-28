@@ -3,6 +3,7 @@
 import { api } from './api.js';
 import { h, toast, confirmDialog } from './dom.js';
 import { renderMarkdown } from './markdown.js';
+import { setRenderedHtml } from './files.js';
 import { attachmentName, basename, dirname, joinPath } from './paths.js';
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
@@ -56,7 +57,7 @@ export function mountEditor(container, opts) {
   const renderPreview = () => {
     previewTimer = null;
     if (destroyed || !isMarkdown) return;
-    preview.innerHTML = renderMarkdown(textarea.value, opts.resolvers); // escape-first renderer output only
+    setRenderedHtml(preview, renderMarkdown(textarea.value, opts.resolvers), opts.revOf);
   };
   renderPreview();
 

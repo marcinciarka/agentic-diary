@@ -12,12 +12,58 @@ export class ApiError extends Error {
 
 let unauthorizedHandler = () => {};
 
+// ---------------------------------------------------------------------------
+// Session token. Sent as a bearer token (no cookies: those are shared by every
+// port on 127.0.0.1). Kept in sessionStorage, which is scoped to this origin
+// (including the port) and to this tab; falls back to memory only.
+
+const TOKEN_KEY = 'diary-session';
+let memoryToken = null;
+
+export function getToken() {
+  if (memoryToken) return memoryToken;
+  try { memoryToken = sessionStorage.getItem(TOKEN_KEY) || null; } catch { /* storage unavailable */ }
+  return memoryToken;
+}
+
+export function setToken(token) {
+  memoryToken = token ? String(token) : null;
+  try {
+    if (memoryToken) sessionStorage.setItem(TOKEN_KEY, memoryToken);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch { /* storage unavailable: memory only */ }
+}
+
+export function clearToken() {
+  setToken(null);
+}
+
+export function authHeaders() {
+  const t = getToken();
+  return t ? { Authorization: 'Bearer ' + t } : {};
+}
+
+/**
+ * Take a session token handed over in the URL fragment (`#session=...`, from
+ * the startup link) and remove it from the address bar and history entry.
+ * Returns true if a token was found.
+ */
+export function consumeHashToken() {
+  const h = location.hash;
+  if (!h.startsWith('#session=')) return false;
+  const token = new URLSearchParams(h.slice(1)).get('session');
+  history.replaceState(null, '', location.pathname + '#/');
+  if (!token) return false;
+  setToken(token);
+  return true;
+}
+
 export function onUnauthorized(fn) {
   unauthorizedHandler = fn;
 }
 
 async function request(method, url, opts = {}) {
-  const headers = { ...(opts.headers || {}) };
+  const headers = { ...authHeaders(), ...(opts.headers || {}) };
   let body = opts.body;
   if (method !== 'GET' && method !== 'HEAD') headers['X-Diary-Request'] = '1';
   if (opts.json !== undefined) {
@@ -26,12 +72,13 @@ async function request(method, url, opts = {}) {
   }
   let res;
   try {
-    res = await fetch(url, { method, headers, body, credentials: 'same-origin', cache: 'no-store', signal: opts.signal });
+    res = await fetch(url, { method, headers, body, credentials: 'omit', cache: 'no-store', signal: opts.signal });
   } catch (e) {
     if (e && e.name === 'AbortError') throw e;
     throw new ApiError('Cannot reach the diary server. Is `diary serve` still running?', 0);
   }
   if (res.status === 401 && !opts.allow401) {
+    clearToken();
     unauthorizedHandler();
     throw new ApiError('Your session has ended. Unlock the diary again.', 401);
   }
@@ -46,8 +93,15 @@ async function request(method, url, opts = {}) {
 
 export const api = {
   session: () => request('GET', '/api/session', { allow401: true }),
-  unlock: (key) => request('POST', '/api/unlock', { json: { key }, allow401: true }),
-  lock: () => request('POST', '/api/lock', { allow401: true }),
+  async unlock(key) {
+    const res = await request('POST', '/api/unlock', { json: { key }, allow401: true });
+    if (!res || typeof res.session !== 'string' || !res.session) throw new ApiError('The server did not return a session.', 500);
+    setToken(res.session);
+    return res;
+  },
+  async lock() {
+    try { return await request('POST', '/api/lock', { allow401: true }); } finally { clearToken(); }
+  },
   tree: () => request('GET', '/api/tree'),
   today: () => request('GET', '/api/today'),
   search: (q, signal) => request('GET', '/api/search?q=' + encodeURIComponent(q), { signal }),

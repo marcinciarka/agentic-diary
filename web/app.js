@@ -1,6 +1,7 @@
 // agentic-diary browser UI. No dependencies, no external requests.
 
-import { api, onUnauthorized } from './api.js';
+import { api, onUnauthorized, consumeHashToken, getToken, clearToken } from './api.js';
+import { loadImage, setRenderedHtml, downloadFile, revokeAll } from './files.js';
 import { h, toast, clearToast, promptDialog, confirmDialog, choiceDialog, closeDialog,
   formatDate, formatRelative, formatSize } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -30,12 +31,23 @@ const state = {
 // Session
 
 async function boot() {
+  consumeHashToken();   // startup link: /#session=<token>, removed from the URL at once
   wireUi();
   onUnauthorized(handleUnauthorized);
+  await checkSession();
+}
+
+async function checkSession() {
   let s = { authenticated: false, unlocked: false };
-  try { s = await api.session(); } catch { /* treated as locked */ }
-  if (s.authenticated && s.unlocked) await enterApp();
-  else showUnlock();
+  if (getToken()) {
+    try { s = await api.session(); } catch { /* treated as locked */ }
+  }
+  if (s.authenticated && s.unlocked) {
+    await enterApp();
+  } else {
+    clearToken();
+    showUnlock();
+  }
 }
 
 function showUnlock(message = '') {
@@ -91,6 +103,7 @@ async function enterApp() {
 }
 
 function handleUnauthorized() {
+  clearToken();
   if ($('app').hidden) return;
   // Keep a dirty editor alive so an expired session does not lose writing.
   if (state.editor && state.editor.isDirty()) {
@@ -105,6 +118,7 @@ function handleUnauthorized() {
 function wipe({ keepHash = false } = {}) {
   if (state.editor) { state.editor.destroy(); state.editor = null; }
   if (state.searchAbort) state.searchAbort.abort();
+  revokeAll();
   state.entries = [];
   state.byPath = new Map();
   state.children = new Map();
@@ -123,7 +137,8 @@ function wipe({ keepHash = false } = {}) {
 async function lock() {
   if (state.editor && state.editor.isDirty() &&
       !(await confirmDialog('Lock with unsaved changes?', 'Your unsaved edits will be lost.', { okLabel: 'Discard and lock', danger: true }))) return;
-  try { await api.lock(); } catch (e) { if (e.status !== 401) { toast('Could not lock: ' + e.message, 'error'); return; } }
+  try { await api.lock(); } catch (e) { if (e.status !== 401 && e.status !== 0) { toast('Could not lock: ' + e.message, 'error'); } }
+  clearToken();   // the local token is gone either way
   wipe();
   showUnlock();
 }
@@ -279,6 +294,13 @@ function navigate(hash) {
 }
 
 async function onHashChange() {
+  if (location.hash.startsWith('#session=')) {
+    // A startup link was opened in this tab while it was running.
+    consumeHashToken();
+    if ($('app').hidden) await checkSession();
+    else { state.currentHash = location.hash; render(); }
+    return;
+  }
   const next = location.hash;
   if (state.editor && state.editor.isDirty()) {
     const target = next;
@@ -296,6 +318,7 @@ async function render() {
   const token = ++state.renderToken;
   closeDrawer();
   if (state.editor) { state.editor.destroy(); state.editor = null; }
+  revokeAll();   // object URLs of the previous view
   if (state.searchAbort && parseHash(location.hash).type !== 'search') state.searchAbort.abort();
   const route = parseHash(location.hash);
   state.route = route;
@@ -418,10 +441,20 @@ function renderFolder(main, path) {
     view.append(h('h2', { class: 'section-title', text: 'Images' }),
       h('ul', { class: 'thumbs' }, images.map((p) => h('li', null,
         h('a', { href: hashFor(p), class: 'thumb' },
-          h('img', { src: fileUrl(p), alt: '', loading: 'lazy', decoding: 'async' }),
+          thumbImage(p),
           h('span', { class: 'thumb-name', text: basename(p) }))))));
   }
   main.replaceChildren(view);
+}
+
+function thumbImage(path) {
+  const img = h('img', { alt: '', decoding: 'async' });
+  loadImage(img, path, state.byPath.get(path)?.rev);
+  return img;
+}
+
+function revOf(path) {
+  return state.byPath.get(path)?.rev || '';
 }
 
 function countLabel(folder) {
@@ -484,17 +517,19 @@ async function renderFile(main, path, token) {
   const view = h('article', { class: 'view file-view kind-' + kind });
 
   if (kind === 'image') {
-    const img = h('img', { src: fileUrl(path), alt: basename(path), class: 'image-full' });
-    img.addEventListener('error', () => img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' })));
-    view.append(header, h('figure', { class: 'image-figure' }, h('a', { href: fileUrl(path), target: '_blank', rel: 'noopener', title: 'Open full size' }, img),
-      h('figcaption', { text: basename(path) })));
+    const img = h('img', { alt: basename(path), class: 'image-full' });
+    const fig = h('figure', { class: 'image-figure' }, img, h('figcaption', { text: basename(path) }));
+    view.append(header, fig);
     main.replaceChildren(view);
+    loadImage(img, path, entry?.rev, () => {
+      if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' }));
+    });
     return;
   }
   if (kind === 'other') {
     view.append(header, h('div', { class: 'download-card' },
       h('p', { text: 'This file cannot be shown here.' }),
-      h('a', { href: fileUrl(path), download: basename(path), class: 'btn primary', text: 'Download ' + basename(path) })));
+      actionButton('Download ' + basename(path), () => download(path), 'primary')));
     main.replaceChildren(view);
     return;
   }
@@ -504,10 +539,7 @@ async function renderFile(main, path, token) {
   if (token !== state.renderToken) return;
   if (kind === 'markdown') {
     const body = h('div', { class: 'markdown' });
-    body.innerHTML = renderMarkdown(text, linkResolvers(path)); // escape-first renderer output only
-    for (const img of body.querySelectorAll('img')) {
-      img.addEventListener('error', () => img.classList.add('broken'), { once: true });
-    }
+    setRenderedHtml(body, renderMarkdown(text, linkResolvers(path)), revOf);
     if (!text.trim()) body.append(h('p', { class: 'muted', text: 'This entry is empty.' }));
     view.append(header, body);
   } else if (kind === 'json') {
@@ -536,6 +568,7 @@ async function renderEditor(main, path, token) {
   state.editor = mountEditor(holder, {
     path, text, rev, kind, contentType,
     resolvers: linkResolvers(path),
+    revOf,
     breadcrumb: breadcrumb(path),
     onSaved: (e) => {
       if (e && e.path) state.byPath.set(e.path, { ...state.byPath.get(e.path), ...e });
@@ -545,6 +578,14 @@ async function renderEditor(main, path, token) {
     onUploaded: () => refreshTreeQuietly(),
   });
   state.editor.focus();
+}
+
+async function download(path) {
+  try {
+    await downloadFile(path, basename(path));
+  } catch (e) {
+    if (e.status !== 401) toast('Could not download: ' + e.message, 'error');
+  }
 }
 
 async function refreshTreeQuietly() {

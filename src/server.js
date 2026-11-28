@@ -1,13 +1,16 @@
 // Local web app. Decrypts on this machine and only listens on loopback by
 // default. Defence in depth:
-//   * access requires a session cookie, obtained with the one-off link printed
-//     at startup or by entering the diary key
+//   * access requires a bearer session token (no cookies: browsers share
+//     cookies across all ports of 127.0.0.1). It is obtained with the
+//     single-use link printed at startup or by entering the diary key, and the
+//     UI keeps it in sessionStorage, which is scoped to this exact origin.
 //   * Host header allow-list (DNS rebinding), Origin + custom header checks
-//     on every mutating request (CSRF), SameSite=Strict HttpOnly cookie
+//     on every mutating request (CSRF)
 //   * strict Content-Security-Policy, no third-party resources at all
 //   * decrypted files are served with a sandboxing CSP and nosniff
 
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -16,12 +19,13 @@ import { PathError, normalizePath } from './paths.js';
 import { DiaryKeyError, randomToken, safeEqual } from './crypto.js';
 import { isText, isSafeInlineImage } from './mime.js';
 import { dayInfo } from './dates.js';
+import { childEnv } from './git.js';
 
 const WEB_DIR = path.join(projectRoot(), 'web');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const MAX_JSON = 1024 * 1024;
-const COOKIE = 'diary_sid';
+const START_TOKEN_TTL_MS = 10 * 60 * 1000;
 
 const APP_CSP = [
   "default-src 'none'",
@@ -60,8 +64,11 @@ class HttpError extends Error {
   }
 }
 
-function isLoopback(host) {
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || /^127\./.test(host);
+export function isLoopback(host) {
+  if (host === 'localhost') return true;
+  if (net.isIPv4(host)) return host.startsWith('127.');
+  if (net.isIPv6(host)) return host === '::1';
+  return false;
 }
 
 function baseHeaders(extra = {}) {
@@ -131,14 +138,6 @@ async function readJson(req) {
   }
 }
 
-function parseCookies(header = '') {
-  const out = {};
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-  }
-  return out;
-}
 
 function publicEntry(e) {
   if (!e) return e;
@@ -166,9 +165,15 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
   const state = {
     vault: null,
     keyFromEnv: false,
-    sessions: new Map(), // sid -> expiry
-    startToken: randomToken(32),
+    sessions: new Map(), // token -> expiry
+    startToken: randomToken(32), // single use, short-lived
+    startTokenExpires: Date.now() + START_TOKEN_TTL_MS,
   };
+  const purge = setInterval(() => {
+    const now = Date.now();
+    for (const [t, exp] of state.sessions) if (exp < now) state.sessions.delete(t);
+  }, 60 * 1000);
+  purge.unref();
   if (keyString) {
     state.vault = Vault.open(vaultDir, keyString); // throws on wrong key
     state.keyFromEnv = true;
@@ -182,15 +187,16 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
     for (const h of process.env.DIARY_ALLOWED_HOSTS.split(',')) if (h.trim()) allowedHosts.add(h.trim());
   }
 
-  function newSession(res) {
+  function newSession() {
     const sid = randomToken(32);
     state.sessions.set(sid, Date.now() + SESSION_TTL_MS);
-    res.setHeader('Set-Cookie', `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`);
+    return sid;
   }
 
   function sessionOf(req) {
-    const sid = parseCookies(req.headers.cookie)[COOKIE];
-    if (!sid) return null;
+    const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization || '');
+    if (!m) return null;
+    const sid = m[1];
     const exp = state.sessions.get(sid);
     if (!exp) return null;
     if (exp < Date.now()) {
@@ -246,19 +252,20 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
         }
         throw e;
       }
-      newSession(res);
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, session: newSession() });
     }
 
     if (!sid) throw new HttpError(401, 'Not signed in.');
 
     if (route === 'POST /api/lock') {
-      state.sessions.delete(sid);
-      if (!state.keyFromEnv && state.sessions.size === 0 && state.vault) {
+      // Lock means locked: end every session, and forget a key typed into the UI.
+      state.sessions.clear();
+      state.startToken = null;
+      if (!state.keyFromEnv && state.vault) {
         state.vault.close();
         state.vault = null;
       }
-      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+      return sendJson(res, 200, { ok: true });
     }
 
     const v = requireVault();
@@ -346,9 +353,12 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
 
     if (url.pathname === '/auth' && req.method === 'GET') {
       const t = url.searchParams.get('token') || '';
-      if (!safeEqual(t, state.startToken)) throw new HttpError(403, 'Invalid or expired link. Restart "diary serve" for a new one, or unlock with your key.');
-      newSession(res);
-      res.writeHead(303, baseHeaders({ Location: '/' }));
+      const valid = state.startToken && Date.now() < state.startTokenExpires && safeEqual(t, state.startToken);
+      if (!valid) throw new HttpError(403, 'Invalid or already used link. Restart "diary serve" for a new one, or unlock with your key.');
+      state.startToken = null; // single use
+      // The UI reads the token from the fragment, stores it in sessionStorage
+      // and removes it from the address bar.
+      res.writeHead(303, baseHeaders({ Location: `/#session=${newSession()}` }));
       return res.end();
     }
 
@@ -407,11 +417,11 @@ export async function startServer({ vaultDir, keyString, port = 4321, host = '12
   const url = app.startUrl();
   console.log(`Diary web app running${keyString ? '' : ' (locked — unlock with your key in the browser)'}.`);
   console.log(`\n  Open: ${url}\n`);
-  console.log('This link signs you in; do not share it. Press Ctrl+C to stop.');
+  console.log('This link works once, within 10 minutes; afterwards unlock with your key. Press Ctrl+C to stop.');
   if (open) {
     const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     try {
-      spawn(cmd, [url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+      spawn(cmd, [url], { detached: true, stdio: 'ignore', env: childEnv() }).on('error', () => {}).unref();
     } catch { /* ignore */ }
   }
   const stop = () => {

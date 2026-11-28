@@ -10,6 +10,10 @@ const MAX_SEGMENT = 255;
 // filesystems (so `diary export` always works).
 // eslint-disable-next-line no-control-regex
 const BAD_CHARS = /[\u0000-\u001f\u007f\\:*?"<>|]/;
+// Invisible / direction-changing characters that could disguise a name.
+const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/;
+// Names Windows cannot create (so exports work everywhere).
+const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 
 /**
  * Normalise a user-supplied diary path.
@@ -27,11 +31,13 @@ export function normalizePath(input, { allowRoot = false } = {}) {
     if (seg === '' || seg === '.') continue;
     if (seg === '..') throw new PathError('".." is not allowed in diary paths.');
     if (seg.length > MAX_SEGMENT) throw new PathError('Path segment is too long.');
-    if (BAD_CHARS.test(seg)) throw new PathError(`Invalid character in path segment "${seg}".`);
+    if (BAD_CHARS.test(seg) || INVISIBLE.test(seg)) throw new PathError(`Invalid character in path segment "${seg}".`);
+    if (RESERVED.test(seg)) throw new PathError(`"${seg}" is a reserved file name.`);
     if (seg.endsWith('.')) throw new PathError('Path segments may not end with ".".');
     parts.push(seg);
   }
   const out = parts.join('/');
+  if (Buffer.byteLength(out, 'utf8') > MAX_PATH) throw new PathError('Path is too long.');
   if (!out && !allowRoot) throw new PathError('Path must not be empty.');
   return out;
 }

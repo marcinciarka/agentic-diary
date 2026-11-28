@@ -6,10 +6,12 @@
 //   vault/m/<id>       encrypted metadata, one per file or folder (path, type, dates, ...)
 //   vault/d/<id>       encrypted file contents
 //
-// Ids are random and unrelated to paths, so the repository reveals nothing
-// about names, folders or which metadata belongs to which content blob.
-// Every write creates new files with fresh random ids, which keeps git merges
-// between devices conflict-free in almost all cases.
+// Ids are random and unrelated to paths. Metadata blobs are padded to one
+// fixed size, so names, types and file-vs-folder are not visible. Every write
+// creates a new metadata blob AND a new content blob with fresh random ids and
+// deletes the old ones, so a blob never has an identity across commits and git
+// merges between devices are conflict-free. What remains visible: the number
+// of blobs, approximate content sizes, and which blobs a commit added/removed.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,8 +28,27 @@ export const SETTINGS_DIR = '.diary';
 export const CONFIG_PATH = '.diary/config.json';
 export const INSTRUCTIONS_PATH = '.diary/instructions.md';
 const ID_RE = /^[0-9a-f]{32}$/;
+const META_PAD = 2048; // every metadata blob has exactly this padded size
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+/** Reject decrypted metadata that does not have the expected shape. */
+export function validateMeta(m) {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('metadata is not an object');
+  if (m.kind !== 'file' && m.kind !== 'folder') throw new Error('bad kind');
+  if (typeof m.path !== 'string' || normalizePath(m.path) !== m.path) throw new Error('bad path');
+  for (const k of ['created', 'updated']) {
+    if (typeof m[k] !== 'string' || !ISO_RE.test(m[k])) throw new Error(`bad ${k}`);
+  }
+  if (m.kind === 'file') {
+    if (typeof m.blob !== 'string' || !ID_RE.test(m.blob)) throw new Error('bad blob id');
+    if (typeof m.rev !== 'string' || !ID_RE.test(m.rev)) throw new Error('bad rev');
+    if (!Number.isSafeInteger(m.size) || m.size < 0) throw new Error('bad size');
+    if (typeof m.mime !== 'string' || m.mime.length > 100) throw new Error('bad mime');
+  }
+  return m;
+}
 // Only encrypted blobs and the format marker may ever be committed from the vault.
-const VAULT_GITIGNORE = `*
+export const VAULT_GITIGNORE = `*
 !.gitignore
 !vault.json
 !keycheck
@@ -189,10 +210,19 @@ export class Vault {
   }
 
   _writeMeta(id, meta) {
-    const blob = encryptBlob(this.key, 'meta', id, Buffer.from(JSON.stringify(meta)));
+    validateMeta(meta);
+    const blob = encryptBlob(this.key, 'meta', id, Buffer.from(JSON.stringify(meta)), { minPadded: META_PAD });
     atomicWrite(path.join(this.dir, 'm'), this._metaFile(id), blob);
     const st = fs.statSync(this._metaFile(id));
     this.cache.set(id, { mtimeMs: st.mtimeMs, size: st.size, meta: { ...meta, id } });
+  }
+
+  /** Store `meta` under a fresh id and delete the old metadata blob. */
+  _replaceMeta(oldId, meta) {
+    const id = randomId();
+    this._writeMeta(id, meta);
+    if (oldId) this._deleteMeta(oldId);
+    return id;
   }
 
   _deleteMeta(id) {
@@ -233,7 +263,7 @@ export class Vault {
       const c = this.cache.get(name);
       if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) continue;
       try {
-        const meta = JSON.parse(decryptBlob(this.key, 'meta', name, fs.readFileSync(file)).toString('utf8'));
+        const meta = validateMeta(JSON.parse(decryptBlob(this.key, 'meta', name, fs.readFileSync(file)).toString('utf8')));
         this.cache.set(name, { mtimeMs: st.mtimeMs, size: st.size, meta: { ...meta, id: name } });
       } catch (e) {
         // A corrupt or foreign meta blob must not break the whole diary.
@@ -391,8 +421,7 @@ export class Vault {
       created: existing?.created || t,
       updated: t,
     };
-    const id = existing?.id || randomId();
-    this._writeMeta(id, meta);
+    const id = this._replaceMeta(existing?.id, meta);
     if (existing) fs.rmSync(this._dataFile(existing.blob), { force: true });
     return { ...meta, id };
   }
@@ -470,7 +499,7 @@ export class Vault {
     }
     delete meta.id;
     delete meta.implicit;
-    this._writeMeta(m.id, meta);
+    this._replaceMeta(m.id, meta);
   }
 
   /** Delete a file, or a folder (recursive: true required if not empty). */
@@ -575,11 +604,14 @@ export class Vault {
         if (name.startsWith('.tmp-')) temps.push(path.join(this.dir, sub, name));
       }
     }
+    // Content referenced by metadata we cannot decrypt (e.g. written under
+    // another key) would look orphaned: never delete in that situation.
+    const safeToDeleteOrphans = broken.length === 0;
     if (fix) {
-      for (const o of orphans) fs.rmSync(this._dataFile(o), { force: true });
+      if (safeToDeleteOrphans) for (const o of orphans) fs.rmSync(this._dataFile(o), { force: true });
       for (const t of temps) fs.rmSync(t, { force: true });
     }
-    return { files: metas.filter((m) => m.kind === 'file').length, problems, orphans, temps };
+    return { files: metas.filter((m) => m.kind === 'file').length, problems, orphans, temps, orphansKept: fix && !safeToDeleteOrphans };
   }
 
   /**
@@ -587,28 +619,46 @@ export class Vault {
    * the old one and swaps directories at the end, so a crash never leaves a
    * vault encrypted with two keys.
    */
-  rotateKey(newKeyString = generateKey()) {
+  rotateKey(newKeyString = generateKey(), { log = () => {} } = {}) {
     const newKey = parseKey(newKeyString);
+    const broken = this.brokenMetas();
+    if (broken.length) {
+      throw new VaultError(
+        `${broken.length} metadata blob(s) cannot be decrypted with this key (written under another key?). ` +
+        'Run "diary recover --old-key-file <file>" or "diary verify" first.', 'broken');
+    }
     const parent = path.dirname(this.dir);
     const tmpDir = path.join(parent, `.vault-rotate-${crypto.randomBytes(6).toString('hex')}`);
-    fs.mkdirSync(path.join(tmpDir, 'm'), { recursive: true });
-    fs.mkdirSync(path.join(tmpDir, 'd'), { recursive: true });
-    for (const sub of ['m', 'd']) fs.writeFileSync(path.join(tmpDir, sub, '.gitkeep'), '');
-    fs.writeFileSync(path.join(tmpDir, 'vault.json'), JSON.stringify(FORMAT, null, 2) + '\n');
-    fs.writeFileSync(path.join(tmpDir, '.gitignore'), VAULT_GITIGNORE);
-    const broken = this.brokenMetas();
-    if (broken.length) throw new VaultError('Vault has unreadable metadata; run "diary verify" first.', 'broken');
-    const target = new Vault(tmpDir, newKey);
-    target._writeKeycheck();
-    for (const m of this._loadMetas()) {
-      const meta = { ...m };
-      delete meta.id;
-      if (m.kind === 'file') {
-        const data = this._readData(m.blob);
-        meta.blob = target._writeData(data);
-        data.fill(0);
+    const skipped = [];
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'm'), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, 'd'), { recursive: true });
+      for (const sub of ['m', 'd']) fs.writeFileSync(path.join(tmpDir, sub, '.gitkeep'), '');
+      fs.writeFileSync(path.join(tmpDir, 'vault.json'), JSON.stringify(FORMAT, null, 2) + '\n');
+      fs.writeFileSync(path.join(tmpDir, '.gitignore'), VAULT_GITIGNORE);
+      const target = new Vault(tmpDir, newKey);
+      target._writeKeycheck();
+      for (const m of this._loadMetas()) {
+        const meta = { ...m };
+        delete meta.id;
+        if (m.kind === 'file') {
+          let data;
+          try {
+            data = this._readData(m.blob);
+          } catch (e) {
+            // Do not let one missing/corrupt blob block an emergency rotation.
+            skipped.push(m.path);
+            log(`warning: skipped ${m.path}: ${e.message}`);
+            continue;
+          }
+          meta.blob = target._writeData(data);
+          data.fill(0);
+        }
+        target._writeMeta(randomId(), meta);
       }
-      target._writeMeta(randomId(), meta);
+    } catch (e) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      throw e;
     }
     const old = path.join(parent, `.vault-old-${crypto.randomBytes(6).toString('hex')}`);
     fs.renameSync(this.dir, old);
@@ -617,7 +667,44 @@ export class Vault {
     this.key.fill(0);
     this.key = newKey;
     this.cache.clear();
-    return newKeyString;
+    return { key: newKeyString, skipped };
+  }
+
+  /**
+   * Re-encrypt blobs that were written under an older key (e.g. by a device
+   * that had not yet received a rotated key) so they become readable again.
+   */
+  recoverForeign(oldKeyString) {
+    const oldKey = parseKey(oldKeyString);
+    const recovered = [];
+    try {
+      for (const { id } of this.brokenMetas()) {
+        let meta;
+        try {
+          meta = validateMeta(JSON.parse(decryptBlob(oldKey, 'meta', id, fs.readFileSync(this._metaFile(id))).toString('utf8')));
+        } catch {
+          continue; // not from that key either
+        }
+        const copy = { ...meta };
+        if (meta.kind === 'file') {
+          let data;
+          try {
+            data = decryptBlob(oldKey, 'data', meta.blob, fs.readFileSync(this._dataFile(meta.blob)));
+          } catch {
+            continue;
+          }
+          copy.blob = this._writeData(data);
+          data.fill(0);
+          fs.rmSync(this._dataFile(meta.blob), { force: true });
+        }
+        this._replaceMeta(id, copy);
+        recovered.push(copy.path);
+      }
+    } finally {
+      oldKey.fill(0);
+    }
+    this.cache.clear();
+    return recovered;
   }
 }
 
@@ -626,25 +713,42 @@ export function checkVaultFormat(dir = defaultVaultDir()) {
   const problems = [];
   if (!fs.existsSync(dir)) return { problems, files: 0 };
   let files = 0;
-  for (const name of fs.readdirSync(dir)) {
+  const fixed = {
+    'vault.json': JSON.stringify(FORMAT, null, 2) + '\n',
+    '.gitignore': VAULT_GITIGNORE,
+  };
+  for (const [name, expected] of Object.entries(fixed)) {
     const full = path.join(dir, name);
-    if (name === 'vault.json' || name === '.gitignore' || name.startsWith('.tmp-')) continue;
-    if (name === 'keycheck') {
+    if (!fs.existsSync(full)) problems.push(`vault/${name} is missing`);
+    else if (fs.readFileSync(full, 'utf8') !== expected) problems.push(`vault/${name} has unexpected content`);
+  }
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const name = ent.name;
+    const full = path.join(dir, name);
+    if (name in fixed || name.startsWith('.tmp-')) continue;
+    if (name === 'keycheck' && ent.isFile()) {
       if (!looksLikeBlob(fs.readFileSync(full))) problems.push('keycheck is not an encrypted blob');
       continue;
     }
-    if (name === 'm' || name === 'd') {
-      for (const f of fs.readdirSync(full)) {
-        if (f === '.gitkeep' || f.startsWith('.tmp-')) continue;
-        files++;
-        if (!ID_RE.test(f)) problems.push(`unexpected file vault/${name}/${f}`);
-        else if (!looksLikeBlob(fs.readFileSync(path.join(full, f)))) {
-          problems.push(`vault/${name}/${f} is not an encrypted blob`);
+    if ((name === 'm' || name === 'd') && ent.isDirectory()) {
+      for (const f of fs.readdirSync(full, { withFileTypes: true })) {
+        const rel = `vault/${name}/${f.name}`;
+        if (f.name.startsWith('.tmp-')) continue;
+        if (!f.isFile()) {
+          problems.push(`${rel} is not a regular file`);
+          continue;
         }
+        if (f.name === '.gitkeep') {
+          if (fs.statSync(path.join(full, f.name)).size !== 0) problems.push(`${rel} must be empty`);
+          continue;
+        }
+        files++;
+        if (!ID_RE.test(f.name)) problems.push(`unexpected file ${rel}`);
+        else if (!looksLikeBlob(fs.readFileSync(path.join(full, f.name)))) problems.push(`${rel} is not an encrypted blob`);
       }
       continue;
     }
-    problems.push(`unexpected file vault/${name}`);
+    problems.push(`unexpected ${ent.isDirectory() ? 'folder' : 'file'} vault/${name}`);
   }
   return { problems, files };
 }

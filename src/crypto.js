@@ -55,7 +55,7 @@ export function parseKey(str) {
 /**
  * Padmé padding (Nikitin et al., "Reducing Metadata Leakage from Encrypted
  * Files and Communication with PURBs"): leaks O(log log n) bits of the length
- * with at most ~12% overhead.
+ * with little overhead (at most 6.25% above 256 bytes, shrinking for larger sizes).
  */
 export function padmeLength(len) {
   if (len <= MIN_PADDED) return MIN_PADDED;
@@ -85,14 +85,16 @@ function checkKindId(kind, id) {
  * Encrypt `plaintext` (Buffer) as a blob of the given kind and id.
  * @returns {Buffer}
  */
-export function encryptBlob(master, kind, id, plaintext) {
+export function encryptBlob(master, kind, id, plaintext, { minPadded = MIN_PADDED } = {}) {
   checkKindId(kind, id);
   if (!Buffer.isBuffer(plaintext)) plaintext = Buffer.from(plaintext);
   if (plaintext.length > 0xffffffff - 4) throw new Error('file too large');
   const salt = crypto.randomBytes(SALT_LEN);
   const nonce = crypto.randomBytes(NONCE_LEN);
   const header = Buffer.concat([MAGIC, salt, nonce]);
-  const padded = Buffer.alloc(padmeLength(plaintext.length + 4)); // zero-filled
+  // minPadded must itself be a Padmé size so looksLikeBlob() stays valid.
+  const size = Math.max(padmeLength(plaintext.length + 4), padmeLength(minPadded));
+  const padded = Buffer.alloc(size); // zero-filled
   padded.writeUInt32BE(plaintext.length, 0);
   plaintext.copy(padded, 4);
   const blobKey = deriveBlobKey(master, salt, kind);
