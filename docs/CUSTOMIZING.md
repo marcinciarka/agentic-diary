@@ -92,6 +92,7 @@ at least 4.5:1 between `--text`/`--muted` and `--bg`.
 | `--radius` | Roundness of corners; larger panels scale with it |
 | `--page-bg-image` | Background image: gradients or `data:` URLs only |
 | `--sidebar-w` | Sidebar width |
+| `--series-1` … `--series-8` | Colours of data blocks ([BLOCKS.md](BLOCKS.md)): series and categories take them in order. The defaults are chosen so neighbours stay distinguishable with colour blindness; set the dark-mode values too |
 
 Fonts must be installed on the computer you read on. Web fonts and other
 external files are blocked on purpose, so nothing outside your machine learns

@@ -86,7 +86,13 @@ instructions are encrypted: load them with `./diary context`.
    `run` is not pre-approved in `.claude/settings.json`: it runs any command,
    so approving `./diary run:*` would approve every command. Expect a
    permission prompt.
-5. `./diary sync` — commit the encrypted vault and push. If your environment
+5. To show data (habit tracker, sleep chart, countdown, image gallery), write
+   a Markdown file with ```` ```diary ```` blocks (JSON naming a built-in
+   component, data inline or from a `.json`/`.csv` file in the diary), then
+   run `./diary check-blocks <file>` and fix every problem it reports: you
+   can't see the page, the check can. Components and complete samples:
+   [docs/BLOCKS.md](docs/BLOCKS.md).
+6. `./diary sync` — commit the encrypted vault and push. If your environment
    only lets you push to a specific branch, commit with `./diary sync --no-push`
    and push that branch with git as your environment requires.
 

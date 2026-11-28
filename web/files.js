@@ -12,6 +12,7 @@
 
 import { api } from './api.js';
 import { safeImageType } from './paths.js';
+import { renderBlocks } from './blocks-view.js';
 
 const FILE_PREFIX = '/api/file?path=';
 const FAILURE_TTL = 5000; // ms to remember that an image could not be loaded
@@ -78,9 +79,11 @@ export async function loadImage(img, path, rev, mime, onError) {
  * Insert renderer HTML into `container` without letting the browser fetch
  * any image directly: the HTML is parsed into an inert <template> first, and
  * every image that points at /api/file is loaded through imageUrl().
- * `metaOf(path)` may return {rev, mime} from the tree.
+ * `metaOf(path)` may return {rev, mime} from the tree. With `blocks`
+ * ({filePath, io}, see blocks.js), ```diary blocks are drawn as components;
+ * the returned promise resolves when they are.
  */
-export function setRenderedHtml(container, html, metaOf = () => null) {
+export function setRenderedHtml(container, html, metaOf = () => null, blocks = null) {
   const tpl = document.createElement('template');
   tpl.innerHTML = html; // output of the escape-first Markdown renderer only
   const pending = [];
@@ -97,6 +100,7 @@ export function setRenderedHtml(container, html, metaOf = () => null) {
     const meta = metaOf(path) || {};
     loadImage(img, path, meta.rev, meta.mime);
   }
+  return blocks ? renderBlocks(container, blocks.filePath, blocks.io) : Promise.resolve();
 }
 
 /** Download a diary file through a temporary, inert object URL. */

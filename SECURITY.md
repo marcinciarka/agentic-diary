@@ -110,6 +110,12 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
     `nosniff`, so a malicious SVG or HTML file can't run scripts.
   * Markdown is rendered with an escape-first renderer, so raw HTML is never
     interpreted.
+  * Data blocks (```` ```diary ````, see [docs/BLOCKS.md](docs/BLOCKS.md))
+    are JSON naming one of a fixed set of built-in components. The app builds
+    their SVG with DOM calls, inserts all data as text, runs no code from the
+    diary, reads sources only through the same vault API (paths that leave
+    the vault are rejected), and shows images only through the same
+    allow-listed raster path as entries. Sources and rows are size-capped.
   * Live updates (`/api/events`) need the same session token; the stream ends
     when the session ends or the diary is locked.
   * Your own theme (`.diary/theme.css`) is applied as a constructed

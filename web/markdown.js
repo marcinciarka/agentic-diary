@@ -34,6 +34,26 @@ export function renderMarkdown(src, opts) {
   return parseBlocks(lines, 0, ctx, false);
 }
 
+/**
+ * Fenced code blocks whose info string starts with `lang`, found the same way
+ * the renderer finds them: [{line (1-based, of the opening fence), text}].
+ */
+export function findFencedBlocks(src, lang) {
+  if (typeof src !== 'string') return [];
+  if (src.charCodeAt(0) === 0xfeff) src = src.slice(1);
+  const lines = src.replace(/\r\n?/g, '\n').split('\n').map(expandTabs);
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = fenceStart(lines[i]);
+    if (!m) continue;
+    const start = i;
+    const body = [];
+    for (i++; i < lines.length && !isClosingFence(lines[i], m[2][0], m[2].length); i++) body.push(stripIndent(lines[i], m[1].length));
+    if (sanitizeLang(m[3].trim()) === lang) found.push({ line: start + 1, text: body.join('\n') });
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // URL policy
 

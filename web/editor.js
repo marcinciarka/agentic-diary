@@ -58,7 +58,8 @@ export function mountEditor(container, opts) {
   const renderPreview = () => {
     previewTimer = null;
     if (destroyed || !isMarkdown) return;
-    setRenderedHtml(preview, renderMarkdown(textarea.value, opts.resolvers), opts.revOf);
+    // Same drawing as the reader, data blocks included.
+    setRenderedHtml(preview, renderMarkdown(textarea.value, opts.resolvers), opts.metaOf, opts.blocks);
   };
   renderPreview();
 

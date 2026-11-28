@@ -16,6 +16,8 @@
       "Bash(./diary recent)",
       "Bash(./diary recent:*)",
       "Bash(./diary search:*)",
+      "Bash(./diary check-blocks)",
+      "Bash(./diary check-blocks:*)",
       "Bash(./diary mkdir:*)",
       "Bash(./diary status)",
       "Bash(./diary sync)",

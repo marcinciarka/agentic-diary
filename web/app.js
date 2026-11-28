@@ -504,6 +504,20 @@ function thumbImage(path) {
   return img;
 }
 
+/**
+ * File access for data blocks (blocks.js). Every path a block reads is
+ * recorded in `deps` ("*" for a whole-tree listing) so a live update of the
+ * data redraws the page that shows it.
+ */
+function blockIo(deps = new Set()) {
+  return {
+    timeZone: state.config.timezone || undefined,
+    stat: (p) => { deps.add(p); return state.byPath.get(p) || null; },
+    list: () => { deps.add('*'); return [...state.byPath.values()]; },
+    readText: async (p) => { deps.add(p); return (await api.readFile(p)).text(); },
+  };
+}
+
 function metaOf(path) {
   const e = state.byPath.get(path);
   return e ? { rev: e.rev, mime: e.mime } : null;
@@ -598,8 +612,13 @@ async function renderFile(main, path, token, { quiet = false } = {}) {
   if (kind === 'markdown') {
     const html = renderMarkdown(text, linkResolvers(path));
     const body = h('div', { class: 'markdown' });
-    setRenderedHtml(body, html, metaOf);
-    shown = { path, keys: markdownBlockKeys(html), els: blocksOf(body) };
+    const deps = new Set();
+    await setRenderedHtml(body, html, metaOf, { filePath: path, io: blockIo(deps) });
+    if (token !== state.renderToken) return;
+    const els = blocksOf(body);
+    // A drawn data block replaced its code block: compare what it shows, not its source.
+    const keys = markdownBlockKeys(html).map((k, i) => (els[i]?.classList.contains('diary-block') ? 'block\u0000' + els[i].textContent : k));
+    shown = { path, keys, els, deps };
     if (!text.trim()) body.append(h('p', { class: 'muted', text: t('file.empty') }));
     view.append(header, body);
   } else {
@@ -634,6 +653,7 @@ async function renderEditor(main, path, token) {
     path, text, rev, kind, contentType,
     resolvers: linkResolvers(path),
     metaOf,
+    blocks: { filePath: path, io: blockIo() },
     breadcrumb: breadcrumb(path),
     onSaved: (e) => {
       if (e && e.path) state.byPath.set(e.path, { ...state.byPath.get(e.path), ...e });
@@ -768,9 +788,11 @@ async function refreshMain(changed, removed) {
       return;
     }
     if (removed.has(r.path)) { render(); return; }
-    // The file itself, or something next to it (e.g. an image it shows).
-    if (!changed.has(r.path) && ![...changed].some((p) => dirname(p) === dirname(r.path))) return;
+    // The file itself, something next to it (e.g. an image it shows), or data its blocks read.
     const old = state.shown;
+    const deps = old?.path === r.path ? old.deps : null;
+    const usesData = deps && (deps.has('*') ? changed.size + removed.size > 0 : [...changed, ...removed].some((p) => deps.has(p)));
+    if (!changed.has(r.path) && !usesData && ![...changed].some((p) => dirname(p) === dirname(r.path))) return;
     const token = ++state.renderToken;
     await renderFile(main, r.path, token, { quiet: true });
     if (token !== state.renderToken) return;
@@ -810,7 +832,8 @@ function flash(el) {
 // Highlightable blocks of rendered Markdown: list items, table rows and every
 // other top-level element.
 function blocksOf(root) {
-  return [...root.querySelectorAll(':scope > :not(ul, ol, table, :has(> table)), li, tr')];
+  return [...root.querySelectorAll(':scope > :not(ul, ol, table, :has(> table)), li, tr')]
+    .filter((el) => !el.parentElement.closest('.diary-block')); // a data block is one block
 }
 
 /**

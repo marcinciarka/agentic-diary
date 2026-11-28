@@ -22,6 +22,9 @@ personal instructions. Reading it requires your key and a small local web app.
   There's also a daily journal path you can configure.
 * **A calm web app.** Read, search, edit and upload images. It runs only on
   your machine.
+* **Small dashboards.** Habit trackers, sleep charts, countdowns and image
+  galleries drawn from ```` ```diary ```` blocks in any Markdown file, with
+  no custom code. See [docs/BLOCKS.md](docs/BLOCKS.md).
 * **No dependencies.** It needs Node.js 20 or later and nothing else, so there
   is no `npm install` and no supply chain.
 
@@ -186,6 +189,7 @@ diary recent [--limit N]          recently changed files
 diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
 diary run [--in F]... [--out F] -- <cmd> [args...]   run a script on decrypted copies in a private temp dir
+diary check-blocks [path]         check the ```diary data blocks in Markdown files (file:line)
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
 diary config [key value]          settings: timezone, dailyPath, locale, recentDays, contextPinned, …
@@ -207,6 +211,23 @@ command, run `npm link`.
 | `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
 | `contextMaxBytes` | `200000`                               | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
+
+## Charts and trackers
+
+A Markdown file can hold data blocks that the web app draws as stats,
+progress dots, bar and line charts, time ranges (e.g. sleep phases across
+midnight), calendars, timelines, galleries and tables:
+
+````markdown
+```diary
+{"type": "bar", "title": "Pages per day", "source": "reading.json", "path": "days", "x": "date", "y": "pages"}
+```
+````
+
+Ask your agent for "a habit tracker for my reading" and it writes the data
+file and the page, then checks them with `./diary check-blocks`. The page
+updates live when the data changes. Components, fields and samples:
+[docs/BLOCKS.md](docs/BLOCKS.md).
 
 ## Scripts on diary data
 

@@ -83,6 +83,13 @@ working directory, paths as in the diary), and new or changed files under
 `--out` are encrypted back when the command exits with 0. Never write
 decrypted files into the repository.
 
+## Charts and trackers
+
+To show data, write a Markdown file with ```` ```diary ```` blocks (see
+`docs/BLOCKS.md` for the components and samples), keep the data in a
+`.json`/`.csv` file next to it, then run `./diary check-blocks <file>` and fix
+what it reports. You can't see the rendered page; the check can.
+
 ## Reading
 
 Answer questions about the past with `./diary search <words>`, `./diary cat <path>`,

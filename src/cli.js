@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
+import tty from 'node:tty';
 import { parseArgs } from 'node:util';
 import readline from 'node:readline/promises';
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,7 +17,8 @@ import { generateKey, DiaryKeyError, parseKey, decryptBlob } from './crypto.js';
 import { normalizePath, PathError, basename, isWithin, dirname } from './paths.js';
 import { isText, mimeFor } from './mime.js';
 import { dayInfo } from './dates.js';
-import { globToRegExp, matchAny } from './glob.js';
+import { globToRegExp, matchAny } from '../web/glob.js';
+import { checkMarkdown } from '../web/blocks.js';
 import * as git from './git.js';
 
 const HELP = `diary — an encrypted, agent-friendly diary
@@ -56,6 +58,7 @@ Setup & maintenance
   status                      Show vault, key and git status
   verify [--fix]              Decrypt-check every blob (--fix removes orphans/temp files)
   check                       Format-only check, no key needed (used by git hook and CI)
+  check-blocks [path]         Check every \`\`\`diary data block (JSON, sources, fields) with file:line
   rotate-key [--skip-broken]  Re-encrypt everything with a new key (--skip-broken drops undecryptable metadata)
   recover --old-key-file F    Re-encrypt items another device wrote under an old key
   import <dir|file> [folder]  Encrypt an existing plaintext diary into the vault
@@ -178,7 +181,10 @@ function openVault(opts) {
 }
 
 function readStdin() {
-  if (process.stdin.isTTY) return null;
+  // tty.isatty, not process.stdin.isTTY: touching process.stdin makes a pipe
+  // non-blocking, and then a slow producer (cat --raw | script | diary write)
+  // makes readFileSync fail with EAGAIN.
+  if (tty.isatty(0)) return null;
   try {
     return fs.readFileSync(0);
   } catch {
@@ -911,6 +917,41 @@ const commands = {
     if (!res.problems.length) out('All good.');
     v.close();
     if (res.problems.length) process.exitCode = 1;
+  },
+
+  async 'check-blocks'(pos, opts) {
+    if (pos.length > 1) throw new UsageError('Usage: diary check-blocks [path]');
+    const v = openVault(opts);
+    try {
+      const target = normalizePath(pos[0] || '', { allowRoot: true });
+      const entries = v.list();
+      const byPath = new Map(entries.map((e) => [e.path, e]));
+      const st = target === '' ? { kind: 'folder', path: '' } : byPath.get(target);
+      if (!st) throw new VaultError(`No such file or folder: ${target}`, 'notfound');
+      const isMd = (e) => e.kind === 'file' && /\.(md|markdown)$/i.test(e.path);
+      const files = st.kind === 'file' ? [st] : entries.filter((e) => isMd(e) && isWithin(e.path, st.path) && !isWithin(e.path, '.diary'));
+      if (st.kind === 'file' && !isMd(st)) throw new UsageError(`${st.path} is not a Markdown file.`);
+      const io = {
+        timeZone: v.config().timezone,
+        stat: (p) => byPath.get(p) || null,
+        list: () => entries,
+        readText: async (p) => v.readText(p),
+      };
+      let blocks = 0;
+      let withBlocks = 0;
+      let problems = 0;
+      for (const f of files) {
+        const res = await checkMarkdown(v.readText(f.path), f.path, io);
+        blocks += res.blocks;
+        if (res.blocks) withBlocks++;
+        for (const p of res.problems) out(`${f.path}:${p.line}: ${p.message}`);
+        problems += res.problems.length;
+      }
+      out(`Checked ${blocks} diary block(s) in ${withBlocks} file(s): ${problems ? `${problems} problem(s)` : 'all good'}.`);
+      if (problems) process.exitCode = 1;
+    } finally {
+      v.close();
+    }
   },
 
   async check(pos, opts) {

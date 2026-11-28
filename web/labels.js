@@ -172,6 +172,15 @@ export const DEFAULT_LABELS = {
   'toast.attached.other': 'Attached {count} files',
   'toast.labelsInvalid': 'labels.json could not be read ({error}); using the default labels.',
 
+  // Data blocks (```diary in Markdown, see docs/BLOCKS.md)
+  'block.data': 'Data',
+  'block.error': 'Block error:',
+  'block.failed': 'could not draw this block ({error})',
+  'block.upcoming': 'Upcoming',
+  'block.past': 'Past',
+  'block.nothingUpcoming': 'Nothing upcoming.',
+  'block.noImages': 'No images yet.',
+
   // Errors composed in the browser
   'error.unreachable': 'Cannot reach the diary server. Is `diary serve` still running?',
   'error.sessionEnded': 'Your session has ended. Unlock the diary again.',

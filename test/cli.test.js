@@ -485,6 +485,43 @@ describe('context --hook (SessionStart)', () => {
   });
 });
 
+describe('check-blocks', () => {
+  test('reports broken diary blocks with file:line, exits 1, works without a TTY', () => {
+    const ctx = initVault();
+    run(ctx, ['write', 'data/habit.json', '--text', '{"days":[{"date":"2026-11-20","count":2}]}']);
+    run(ctx, ['write', 'dash/habits.md', '--text', [
+      '# Habits', '',
+      '```diary', '{"type":"bar","title":"Per day","source":"/data/habit.json","path":"days","x":"date","y":"count"}', '```', '',
+      '```diary', '{"type":"bar","title":"Typo","source":"../data/habit.json","path":"days","x":"date","y":"cnt"}', '```',
+      '```diary', '{"type":"line","title":"Escape","source":"../../x.json","x":"a","y":"b"}', '```',
+    ].join('\n')]);
+    run(ctx, ['write', 'notes/plain.md', '--text', 'no blocks here']);
+    let r = run(ctx, ['check-blocks']);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stdout, /^dash\/habits\.md:7: "y": field "cnt" not found in the data \(fields: date, count\)$/m);
+    assert.match(r.stdout, /^dash\/habits\.md:10: source "\.\.\/\.\.\/x\.json" leaves the diary$/m);
+    assert.match(r.stdout, /Checked 3 diary block\(s\) in 1 file\(s\): 2 problem\(s\)\./);
+    r = run(ctx, ['check-blocks', 'notes']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Checked 0 diary block\(s\) in 0 file\(s\): all good\./);
+    assert.equal(run(ctx, ['check-blocks', 'data/habit.json']).code, 2, 'not a markdown file');
+    assert.equal(run(ctx, ['check-blocks', 'nope']).code, 1);
+    run(ctx, ['write', 'dash/habits.md', '--text', '```diary\n{"type":"stat","title":"ok","source":"/data/habit.json","path":"days","aggregate":"count"}\n```\n']);
+    r = run(ctx, ['check-blocks', 'dash/habits.md']);
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(r.stdout, /1 diary block\(s\) in 1 file\(s\): all good/);
+  });
+
+  test('stdin from a slow pipe is read completely (cat --raw | script | diary write)', () => {
+    const ctx = initVault();
+    const env = { ...process.env, DIARY_VAULT: ctx.dir, DIARY_KEY: ctx.key };
+    delete env.DIARY_KEY_FILE;
+    const r = spawnSync('sh', ['-c', `(sleep 0.5; printf 'late data') | "${process.execPath}" "${path.join(ROOT, 'bin', 'diary.js')}" write slow.md`], { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cat(ctx, 'slow.md'), 'late data');
+  });
+});
+
 describe('write / append / cat', () => {
   test('write via --text and via stdin; --create-only', () => {
     const ctx = initVault();

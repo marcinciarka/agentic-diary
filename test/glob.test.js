@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchGlob, matchAny, globToRegExp } from '../src/glob.js';
+import { matchGlob, matchAny, globToRegExp } from '../web/glob.js';
 
 test('glob: * and ? stay inside one segment', () => {
   assert.ok(matchGlob('topics/*.md', 'topics/health.md'));
