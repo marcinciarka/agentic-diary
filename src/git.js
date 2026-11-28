@@ -104,6 +104,9 @@ export function sync(vaultDir, {
     log('Nothing new to commit.');
   }
   if (!push) return { committed, pushed: false };
+  if (!verifyBlob) {
+    throw new SyncError('Refusing to push without the diary key: set DIARY_KEY so every outgoing blob can be checked (or use --no-push).');
+  }
 
   const hasUpstream = !!tryGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
   if (pull && hasUpstream) {
@@ -144,6 +147,32 @@ export function sync(vaultDir, {
       throw new SyncError(`Rebasing onto the remote failed and was aborted; resolve manually.\n${e.stderr || e.message}`);
     }
   }
+  // Every vault blob in ANY outgoing commit (not just the final tree) must be
+  // encrypted with the current key: otherwise entries written under a rotated
+  // (possibly leaked) key would be published through the history.
+  const range = hasUpstream ? ['@{u}..HEAD'] : ['HEAD', '--not', '--remotes'];
+  let bad = foreignOutgoingBlobs(root, rel, range, verifyBlob);
+  if (bad.length) {
+    const headOk = foreignTreeBlobs(root, rel, verifyBlob).length === 0;
+    const outgoing = (tryGit(root, ['log', '--format=%H', ...range]) || '').split('\n').filter(Boolean);
+    const onlyVault = outgoing.every((c) => (tryGit(root, ['diff-tree', '--no-commit-id', '--name-only', '-r', c]) || '')
+      .split('\n').filter(Boolean).every((f) => f === rel || f.startsWith(rel + '/')));
+    if (hasUpstream && headOk && onlyVault) {
+      // The working state is clean (e.g. after "diary recover"): squash the
+      // outgoing diary commits so the old-key blobs never leave this machine.
+      git(root, ['reset', '-q', '--soft', '@{u}']);
+      git(root, ['commit', '-q', '-m', message, '--', rel]);
+      log('Squashed local diary commits so blobs written under an old key are not published.');
+      bad = foreignOutgoingBlobs(root, rel, range, verifyBlob);
+    }
+    if (bad.length) {
+      throw new SyncError(
+        'Refusing to push: outgoing commits contain blobs that are not encrypted with the current key:\n  ' +
+        bad.slice(0, 10).join('\n  ') +
+        '\nIf the key was rotated, run "diary recover --old-key-file <old key file>" and then "diary sync" again.',
+      );
+    }
+  }
   const args = hasUpstream ? ['push', '-q'] : ['push', '-q', '-u', 'origin', branch];
   let lastErr;
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -157,4 +186,34 @@ export function sync(vaultDir, {
     }
   }
   throw new SyncError(`git push failed: ${lastErr.stderr || lastErr.message}`);
+}
+
+function checkBlob(root, sha, file, verifyBlob) {
+  const m = /(?:^|\/)(m|d)\/([0-9a-f]{32})$/.exec(file);
+  const isKeycheck = /(?:^|\/)keycheck$/.test(file);
+  if (!m && !isKeycheck) return true;
+  const buf = execFileSync('git', ['cat-file', 'blob', sha], { cwd: root, maxBuffer: 1 << 30, env: childEnv() });
+  return isKeycheck ? verifyBlob('keycheck', 'vault', buf) : verifyBlob(m[1] === 'm' ? 'meta' : 'data', m[2], buf);
+}
+
+/** Vault blobs added/modified by any commit in `range` that fail verifyBlob. */
+function foreignOutgoingBlobs(root, rel, range, verifyBlob) {
+  const out = tryGit(root, ['log', '--raw', '--no-renames', '--no-abbrev', '--format=', '--diff-filter=AM', ...range, '--', rel]) || '';
+  const bad = [];
+  for (const line of out.split('\n')) {
+    const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AM]\t(.+)$/.exec(line);
+    if (m && !checkBlob(root, m[1], m[2], verifyBlob)) bad.push(m[2]);
+  }
+  return [...new Set(bad)];
+}
+
+/** Vault blobs in the HEAD tree that fail verifyBlob. */
+function foreignTreeBlobs(root, rel, verifyBlob) {
+  const out = tryGit(root, ['ls-tree', '-r', '--full-tree', 'HEAD', '--', rel]) || '';
+  const bad = [];
+  for (const line of out.split('\n')) {
+    const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line);
+    if (m && !checkBlob(root, m[1], m[2], verifyBlob)) bad.push(m[2]);
+  }
+  return bad;
 }

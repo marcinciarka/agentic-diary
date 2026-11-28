@@ -310,7 +310,7 @@ export class Vault {
         const meta = { ...m, path: p };
         delete meta.id;
         try {
-          this._writeMeta(m.id, meta);
+          this._replaceMeta(m.id, meta);
         } catch { /* read-only checkout: just show the renamed path */ }
         byPath.set(p, { ...m, path: p });
         changed = true;
@@ -627,13 +627,15 @@ export class Vault {
    * the old one and swaps directories at the end, so a crash never leaves a
    * vault encrypted with two keys.
    */
-  rotateKey(newKeyString = generateKey(), { log = () => {} } = {}) {
+  rotateKey(newKeyString = generateKey(), { log = () => {}, skipBroken = false } = {}) {
     const newKey = parseKey(newKeyString);
     const broken = this.brokenMetas();
-    if (broken.length) {
+    if (broken.length && skipBroken) {
+      log(`warning: dropping ${broken.length} metadata blob(s) that cannot be decrypted with the current key.`);
+    } else if (broken.length) {
       throw new VaultError(
         `${broken.length} metadata blob(s) cannot be decrypted with this key (written under another key?). ` +
-        'Run "diary recover --old-key-file <file>" or "diary verify" first.', 'broken');
+        'Run "diary recover --old-key-file <file>" first, or "diary rotate-key --skip-broken" to drop them.', 'broken');
     }
     const parent = path.dirname(this.dir);
     const tmpDir = path.join(parent, `.vault-rotate-${crypto.randomBytes(6).toString('hex')}`);
@@ -685,6 +687,12 @@ export class Vault {
   recoverForeign(oldKeyString) {
     const oldKey = parseKey(oldKeyString);
     const recovered = [];
+    const duplicates = [];
+    const current = new Map(this._loadMetas().map((m) => [m.path, m]));
+    const dropForeign = (id, meta) => {
+      fs.rmSync(this._metaFile(id), { force: true });
+      if (meta.kind === 'file') fs.rmSync(this._dataFile(meta.blob), { force: true });
+    };
     try {
       for (const { id } of this.brokenMetas()) {
         let meta;
@@ -693,26 +701,49 @@ export class Vault {
         } catch {
           continue; // not from that key either
         }
-        const copy = { ...meta };
+        let data = null;
         if (meta.kind === 'file') {
-          let data;
           try {
             data = decryptBlob(oldKey, 'data', meta.blob, fs.readFileSync(this._dataFile(meta.blob)));
           } catch {
             continue;
           }
+        }
+        const cur = current.get(meta.path);
+        if (cur) {
+          // Same item already present (e.g. a stale copy from before the
+          // rotation): identical content is simply dropped.
+          const same = cur.kind === meta.kind && (meta.kind === 'folder' || this._readData(cur.blob).equals(data));
+          if (same) {
+            dropForeign(id, meta);
+            duplicates.push(meta.path);
+            continue;
+          }
+        }
+        const copy = { ...meta };
+        // Never let a recovered item replace a current one or become the
+        // agent's active settings: keep it next to it under a new name.
+        if (cur || isWithin(meta.path, SETTINGS_DIR)) {
+          const ext = /\.[^./]+$/.exec(meta.path)?.[0] || '';
+          const base = ext ? meta.path.slice(0, -ext.length) : meta.path;
+          let n = 1;
+          do copy.path = `${base} (recovered ${id.slice(0, 6)}${n > 1 ? ' ' + n : ''})${ext}`;
+          while (current.has(copy.path) && ++n);
+        }
+        if (data) {
           copy.blob = this._writeData(data);
           data.fill(0);
-          fs.rmSync(this._dataFile(meta.blob), { force: true });
         }
         this._replaceMeta(id, copy);
+        if (meta.kind === 'file') fs.rmSync(this._dataFile(meta.blob), { force: true });
+        current.set(copy.path, copy);
         recovered.push(copy.path);
       }
     } finally {
       oldKey.fill(0);
     }
     this.cache.clear();
-    return recovered;
+    return { recovered, duplicates };
   }
 }
 

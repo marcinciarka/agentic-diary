@@ -80,11 +80,11 @@ export function runCli(args, { vault, key, input, env = {}, cwd } = {}) {
 }
 
 /** Run git in a directory, with a neutral identity. */
-export function git(cwd, args, { input, env = {} } = {}) {
+export function git(cwd, args, { input, env = {}, encoding = 'utf8' } = {}) {
   const r = spawnSync('git', args, {
     cwd,
     input,
-    encoding: 'utf8',
+    encoding,
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com',

@@ -107,8 +107,8 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   fixed marker files.
 * `diary sync` runs the same staged-content check as the pre-commit hook
   before committing (so it protects fresh clones where no hook is installed).
-  When the key is available it also verifies that every new blob decrypts
-  with it. It refuses to push if the key was rotated on another device, and
+  It also verifies that every blob in every outgoing commit decrypts with
+  your key, and it won't push without the key. It refuses to push if the key was rotated on another device, and
   refuses to pull changes to the software itself unless you pass
   `--allow-code-changes`, so a compromised writer can't silently get code run
   on your computer.
@@ -128,8 +128,9 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 1. First stop or update every device and cloud environment that uses the
    key, so nothing keeps writing with it.
 2. Run `diary rotate-key`, store the new key, update `DIARY_KEY` everywhere,
-   then run `diary sync`. A device that later tries to sync entries made with
-   the old key is stopped. `diary recover --old-key-file <file>` re-encrypts
+   then run `diary sync`. A device that later tries to push entries made with
+   the old key is stopped, because `diary sync` checks every blob in every
+   outgoing commit against the current key and refuses to push without a key. `diary recover --old-key-file <file>` re-encrypts
    those entries under the new key.
 3. Old commits are still encrypted with the **old** key, so anyone holding the
    old key and the history can read past states. Force-pushing a rewritten
@@ -138,7 +139,7 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
    create a new one from the current state:
 
    ```sh
-   rm -rf .git && git init && git add -A && git commit -m "Diary"
+   rm -rf .git && git init -b main && git add -A && git commit -m "Diary"
    # create a NEW empty repository, then:
    git remote add origin <new-url> && git push -u origin main
    ```

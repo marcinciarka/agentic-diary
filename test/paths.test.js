@@ -119,6 +119,12 @@ describe('isWithin / ancestors / dirname / basename', () => {
 });
 
 describe('stricter rules', () => {
+  test('segments are limited to 255 UTF-8 bytes', () => {
+    assert.equal(normalizePath('a'.repeat(255)), 'a'.repeat(255));
+    assert.throws(() => normalizePath('ż'.repeat(128)), PathError); // 256 bytes
+    assert.equal(normalizePath('ż'.repeat(127)), 'ż'.repeat(127));
+  });
+
   test('path length limit is 1024 UTF-8 bytes, not characters', () => {
     const seg = (c, n) => c.repeat(n);
     const ok = [seg('a', 255), seg('a', 255), seg('a', 255), seg('a', 255)].join('/'); // 1023 bytes
@@ -131,7 +137,7 @@ describe('stricter rules', () => {
     assert.ok(multi.length < 1024 && Buffer.byteLength(multi) > 1024);
     assert.throws(() => normalizePath(multi), PathError);
     // exactly 1024 bytes passes: 1023 ascii + ... build with 2-byte char
-    const edge = [seg('a', 255), seg('a', 255), seg('a', 255), seg('a', 254) + 'é'].join('/'); // 1023-2+2... = 1024
+    const edge = [seg('a', 255), seg('a', 255), seg('a', 255), seg('a', 200), seg('a', 53) + 'é'].join('/'); // 1024 bytes
     assert.equal(Buffer.byteLength(edge), 1024);
     assert.equal(normalizePath(edge), edge);
     assert.throws(() => normalizePath(edge + 'x'.repeat(0) + '/b'), PathError);

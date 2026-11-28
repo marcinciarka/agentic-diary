@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { Vault } from '../src/vault.js';
-import { generateKey, encryptBlob, randomId } from '../src/crypto.js';
+import { generateKey, encryptBlob, decryptBlob, randomId } from '../src/crypto.js';
 import { childEnv, currentBranch, SyncError } from '../src/git.js';
 import { runCli, tmpDir, git, initGitRepo, ROOT } from './helpers.js';
 
@@ -291,6 +291,48 @@ describe('sync: two devices and a shared origin', () => {
     assert.deepEqual(v.verify().problems, []);
     assert.deepEqual(v.brokenMetas(), []);
     assert.equal(git(bare, ['rev-parse', 'main']).stdout, git(a.repo, ['rev-parse', 'HEAD']).stdout);
+    assert.match(done.stdout, /Squashed local diary commits/);
+    // No blob anywhere in the remote history decrypts the offline entry with the OLD key.
+    const objs = git(bare, ['rev-list', '--objects', '--all']).stdout.split('\n').filter(Boolean);
+    const oldKeyBuf = Buffer.from(key.slice(5), 'base64url');
+    for (const line of objs) {
+      const [sha, file] = line.split(' ');
+      if (!file || !/^vault\/[md]\/[0-9a-f]{32}$/.test(file)) continue;
+      const blob = git(bare, ['cat-file', 'blob', sha], { encoding: 'buffer' }).stdout;
+      const id = file.slice(-32);
+      for (const kind of ['meta', 'data']) {
+        let pt = null;
+        try {
+          pt = decryptBlob(oldKeyBuf, kind, id, blob).toString('utf8');
+        } catch { /* expected */ }
+        assert.ok(!pt || !pt.includes('written with the old key') && !pt.includes('offline.md'), `old-key blob ${file} was published`);
+      }
+    }
+  });
+
+  test('after a rotation, pulling without recover cannot publish old-key blobs', () => {
+    const { a, b, key } = setup();
+    assert.equal(sync(a).code, 0);
+    assert.equal(sync(b).code, 0);
+    const rot = runCli(['rotate-key'], { vault: b.dir, key, env: GITENV });
+    const newKey = rot.stdout.match(/adk1-[A-Za-z0-9_-]{43}/)[0];
+    assert.equal(sync({ dir: b.dir }, [], { key: newKey }).code, 0);
+    a.vault.writeFile('offline.md', buf('old key text'));
+    assert.equal(sync(a).code, 1);
+    assert.equal(git(a.repo, ['pull', '-q', '--rebase'], { env: GITENV }).code, 0);
+    const r = sync({ dir: a.dir }, [], { key: newKey });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /not encrypted with the current key/);
+    assert.match(r.stderr, /diary recover/);
+  });
+
+  test('pushing requires the key', () => {
+    const { a } = setup();
+    a.vault.writeFile('x.md', buf('x'));
+    const r = sync(a, [], { key: '' });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /Refusing to push without the diary key/);
+    assert.equal(sync(a, ['--no-push'], { key: '' }).code, 0);
   });
 
   test('rotating the key locally (this device) and pushing is allowed', () => {

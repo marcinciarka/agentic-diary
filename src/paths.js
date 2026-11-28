@@ -31,7 +31,7 @@ export function normalizePath(input, { allowRoot = false } = {}) {
     const seg = raw.trim();
     if (seg === '' || seg === '.') continue;
     if (seg === '..') throw new PathError('".." is not allowed in diary paths.');
-    if (seg.length > MAX_SEGMENT) throw new PathError('Path segment is too long.');
+    if (Buffer.byteLength(seg, 'utf8') > MAX_SEGMENT) throw new PathError('Path segment is too long (max 255 bytes).');
     if (BAD_CHARS.test(seg) || INVISIBLE.test(seg)) throw new PathError(`Invalid character in path segment "${seg}".`);
     if (RESERVED.test(seg)) throw new PathError(`"${seg}" is a reserved file name.`);
     if (seg.endsWith('.')) throw new PathError('Path segments may not end with ".".');

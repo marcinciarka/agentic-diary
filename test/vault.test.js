@@ -683,7 +683,7 @@ describe('recoverForeign', () => {
     assert.ok(v.brokenMetas().length > 0, 'foreign metadata shows up as broken');
     assert.throws(() => v.readFile('journal/2026/offline.md'), code('notfound'));
     assert.ok(v.verify().problems.length > 0);
-    const recovered = v.recoverForeign(oldKey);
+    const recovered = v.recoverForeign(oldKey).recovered;
     assert.ok(recovered.includes('journal/2026/offline.md'));
     assert.ok(recovered.includes('pic.png'));
     const v2 = Vault.open(dir, newKey);
@@ -702,7 +702,7 @@ describe('recoverForeign', () => {
       assert.throws(() => decryptBlob(old, kind, path.basename(f), fs.readFileSync(f)), `${f} still readable with the old key`);
     }
     // second run is a no-op
-    assert.deepEqual(v2.recoverForeign(oldKey), []);
+    assert.deepEqual(v2.recoverForeign(oldKey).recovered, []);
   });
 
   test('ignores blobs from a third key; wrong old key recovers nothing; bad key throws', () => {
@@ -712,11 +712,11 @@ describe('recoverForeign', () => {
     tmp.vault.writeFile('x.md', buf('from another vault'));
     for (const sub of ['m', 'd']) for (const f of ls(path.join(tmp.dir, sub))) fs.copyFileSync(path.join(tmp.dir, sub, f), path.join(dir, sub, f));
     assert.ok(v.brokenMetas().length > 0);
-    assert.deepEqual(v.recoverForeign(generateKey()), []);
+    assert.deepEqual(v.recoverForeign(generateKey()).recovered, []);
     assert.ok(v.brokenMetas().length > 0, 'still broken');
-    assert.throws(() => v.recoverForeign('nope'), DiaryKeyError);
+    assert.throws(() => v.recoverForeign('nope').recovered, DiaryKeyError);
     // with the right (third) key it does get imported
-    assert.ok(v.recoverForeign(third).includes('x.md'));
+    assert.ok(v.recoverForeign(third).recovered.includes('x.md'));
     assert.equal(v.readText('x.md'), 'from another vault');
   });
 
@@ -726,7 +726,7 @@ describe('recoverForeign', () => {
     const tmp = initVault(third);
     tmp.vault.writeFile('x.md', buf('data'));
     for (const f of ls(path.join(tmp.dir, 'm'))) fs.copyFileSync(path.join(tmp.dir, 'm', f), path.join(dir, 'm', f));
-    assert.deepEqual(v.recoverForeign(third).filter((p) => p === 'x.md'), []);
+    assert.deepEqual(v.recoverForeign(third).recovered.filter((p) => p === 'x.md'), []);
   });
 });
 describe('cache', () => {
