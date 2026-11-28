@@ -71,6 +71,18 @@ To change how the web app looks or what its labels say, follow
 variables) and `.diary/labels.json` (text overrides). Read the current file
 first and write the whole file back. Never edit `web/` or `src/` for this.
 
+## Running scripts on diary data
+
+For one file, pipe it: `./diary cat --raw data/x.json | python3 t.py | ./diary write data/x.json`.
+Binary files (PDF, images) can be piped into a tool the same way
+(`./diary cat --raw scan.pdf | pdftotext - -`). For scripts that need whole
+folders, use
+`./diary run --in <folder>... [--out <folder>] -- <command> [args...]`:
+the folders are decrypted into a private temp dir (`$DIARY_RUN_DIR`, also the
+working directory, paths as in the diary), and new or changed files under
+`--out` are encrypted back when the command exits with 0. Never write
+decrypted files into the repository.
+
 ## Reading
 
 Answer questions about the past with `./diary search <words>`, `./diary cat <path>`,

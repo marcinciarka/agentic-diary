@@ -65,7 +65,28 @@ instructions are encrypted: load them with `./diary context`.
    - organise: `./diary mkdir <folder>`, `./diary mv <from> <to>`, `./diary rm <path>`
 3. Read: `./diary today`, `./diary cat <path>`, `./diary ls [-r] [folder]`,
    `./diary tree`, `./diary recent`, `./diary search <words>`.
-4. `./diary sync` — commit the encrypted vault and push. If your environment
+4. Work on diary data with tools or scripts without plaintext in the
+   repository:
+   - one file in, one file out: pipe it, e.g.
+     `./diary cat --raw data/x.json | python3 transform.py | ./diary write data/x.json`
+   - binary content (PDF, images) is readable the same way:
+     `./diary cat --raw docs/scan.pdf | pdftotext - -`
+   - a script that needs a folder of files (templates, data, its own code
+     kept in the diary):
+     ```sh
+     ./diary run --in memes/templates --in memes/data --out memes/out -- python3 memes/templates/make.py
+     ```
+     `run` decrypts the `--in` folders (keeping their diary paths) into a
+     private temp dir outside the repository, runs the command there without
+     the key in its environment, encrypts new or changed files under `--out`
+     (default: the first `--in`) back into the vault if the command exits
+     with 0, prints the diary paths it wrote, and always deletes the temp
+     dir. Never point scripts at the repository, and don't copy files out
+     of `$DIARY_RUN_DIR`.
+   `run` is not pre-approved in `.claude/settings.json`: it runs any command,
+   so approving `./diary run:*` would approve every command. Expect a
+   permission prompt.
+5. `./diary sync` — commit the encrypted vault and push. If your environment
    only lets you push to a specific branch, commit with `./diary sync --no-push`
    and push that branch with git as your environment requires.
 

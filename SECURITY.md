@@ -86,8 +86,9 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   prefer a **private** repository when you write from cloud sessions, and
   merge work branches without opening descriptive PRs.
 * **Agent permissions**: `.claude/settings.json` pre-approves only diary
-  commands that read or add content. `attach`, `mv`, `rm`, `export` and
-  `rotate-key` still ask. `attach` refuses system locations (`/proc`, `/sys`,
+  commands that read or add content. `attach`, `mv`, `rm`, `export`, `run`
+  and `rotate-key` still ask. `run` executes any command it is given, so
+  pre-approving `./diary run:*` would pre-approve every command. `attach` refuses system locations (`/proc`, `/sys`,
   `/dev`, `/etc`, `/run`, also when reached through a symlink such as macOS
   `/private/etc`), hidden files and the key file unless `--any-path` is
   given, and the CLI drops `DIARY_KEY` from its environment
@@ -140,6 +141,12 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 * CI runs `diary check` on every push. That is a last line of defence: by
   then, the commit is already public.
 * `diary export` refuses to write decrypted files inside the project.
+* `diary run` decrypts only into a fresh mode-700 folder in the system temp
+  directory, refuses one inside the project, keeps the key out of the
+  command's environment, and deletes the folder when the command ends (also
+  on errors, SIGINT and SIGTERM; not after SIGKILL or a power cut, and files
+  are unlinked, not shredded). While the command runs, its files are
+  readable to your user account like any other temp file.
 * `diary attach --move` deletes the plaintext original after encrypting it.
 * `diary sync` stages only `vault/` and commits with the content-free message
   "Update diary".

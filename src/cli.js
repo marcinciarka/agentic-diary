@@ -5,9 +5,10 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import { parseArgs } from 'node:util';
 import readline from 'node:readline/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   Vault, VaultError, defaultVaultDir, projectRoot, checkVaultFormat, CONFIG_PATH, INSTRUCTIONS_PATH, FORMAT, VAULT_GITIGNORE,
 } from './vault.js';
@@ -59,6 +60,9 @@ Setup & maintenance
   recover --old-key-file F    Re-encrypt items another device wrote under an old key
   import <dir|file> [folder]  Encrypt an existing plaintext diary into the vault
   export <path> <out>         Decrypt a file or folder to local disk (careful!)
+  run [--in F]... [--out F] -- <cmd> [args...]
+                              Run a command on decrypted copies of diary folders in a private temp dir;
+                              new/changed files under --out (default: first --in) are encrypted back
   config [<key> <value>]      Show or change settings (e.g. config timezone Europe/Warsaw,
                               config contextPinned '["topics/*.md"]')
   install-hooks               Enable the pre-commit plaintext guard
@@ -237,7 +241,7 @@ function collectLocalFiles(src) {
   const outList = [];
   const walk = (dir, rel) => {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (ent.name === '.git' || ent.name === '.DS_Store' || ent.name === 'node_modules') continue;
+      if (ent.name === '.git' || ent.name === '.DS_Store' || ent.name === 'node_modules' || ent.name === '__pycache__') continue;
       const abs = path.join(dir, ent.name);
       const r = rel ? `${rel}/${ent.name}` : ent.name;
       if (ent.isDirectory()) walk(abs, r);
@@ -268,6 +272,147 @@ function insideProject(p, vaultDir = defaultVaultDir()) {
     roots.push(realish(git.repoRoot(path.dirname(realish(vaultDir)))));
   } catch { /* not a git repo */ }
   return roots.some((r) => target === r || target.startsWith(r + path.sep));
+}
+
+/**
+ * Decrypt vault files to disk (0600 files, 0700 folders). `relOf(entry)` is the
+ * path below `base`, or an absolute target when `base` is not given.
+ */
+function decryptFiles(v, files, relOf, base) {
+  const seen = new Map();
+  for (const e of files) {
+    const k = e.path.toLowerCase();
+    if (seen.has(k)) {
+      throw new VaultError(`"${seen.get(k)}" and "${e.path}" differ only in letter case and would overwrite each other on some systems; rename one first.`, 'invalid');
+    }
+    seen.set(k, e.path);
+  }
+  for (const e of files) {
+    let target = relOf(e);
+    if (base) {
+      target = path.resolve(base, ...normalizePath(target).split('/'));
+      if (!target.startsWith(base + path.sep)) throw new VaultError(`Unsafe path in vault: ${e.path}`, 'invalid');
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.rmSync(target, { force: true }); // so the 0600 mode applies even when replacing a file
+    const { data } = v.readFile(e.path);
+    fs.writeFileSync(target, data, { mode: 0o600, flag: 'wx' });
+    data.fill(0);
+  }
+}
+
+const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+
+/**
+ * `diary run`: decrypt --in folders into a private temp dir outside the
+ * project, run the command there, encrypt new/changed files under --out back
+ * into the vault, and always remove the temp dir.
+ */
+async function runCommand(opts, command) {
+  if (!command?.length) throw new UsageError('Usage: diary run [--in <folder>]... [--out <folder>] -- <command> [args...]');
+  const ins = (opts.in || []).map((p) => normalizePath(p, { allowRoot: true }));
+  if (!ins.length && opts.out === undefined) throw new UsageError('diary run needs at least one --in or an --out folder.');
+  const v = openVault(opts);
+  let dir;
+  const wipe = () => {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    dir = null;
+  };
+  process.on('exit', wipe); // last resort, e.g. on an unexpected crash
+  try {
+    const entries = v.list();
+    const inputs = ins.map((p) => {
+      const st = p === '' ? { kind: 'folder', path: '' } : entries.find((e) => e.path === p);
+      if (!st) throw new VaultError(`No such file or folder: ${p}`, 'notfound');
+      return st;
+    });
+    let outFolder = opts.out !== undefined ? normalizePath(opts.out, { allowRoot: true })
+      : inputs[0].kind === 'file' ? dirname(inputs[0].path) : inputs[0].path;
+    if (entries.some((e) => e.path === outFolder && e.kind === 'file')) throw new UsageError(`--out ${outFolder} is a file, not a folder.`);
+
+    const tmpRoot = os.tmpdir();
+    if (insideProject(tmpRoot, opts.vault || defaultVaultDir())) {
+      throw new UsageError(`Refusing to decrypt into ${tmpRoot}: the temp directory is inside the project. Set TMPDIR to a folder outside it.`);
+    }
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'diary-run-')));
+    fs.chmodSync(dir, 0o700);
+    if (insideProject(dir, opts.vault || defaultVaultDir())) throw new UsageError(`Refusing to decrypt into ${dir}: it is inside the project.`);
+
+    const files = new Map();
+    for (const st of inputs) {
+      for (const e of st.kind === 'file' ? [st] : entries.filter((x) => x.kind === 'file' && isWithin(x.path, st.path))) files.set(e.path, e);
+    }
+    decryptFiles(v, [...files.values()], (e) => e.path, dir);
+
+    const env = { ...process.env, DIARY_RUN_DIR: dir };
+    delete env.DIARY_KEY;
+    delete env.DIARY_KEY_FILE;
+    const child = spawn(command[0], command.slice(1), { cwd: dir, env, stdio: 'inherit' });
+    const forward = (sig) => child.kill(sig);
+    for (const sig of Object.keys(SIGNAL_EXIT)) process.on(sig, forward);
+    let result;
+    try {
+      result = await new Promise((resolve) => {
+        child.once('error', (e) => resolve({ error: e }));
+        child.once('exit', (code, signal) => resolve({ code, signal }));
+      });
+    } finally {
+      for (const sig of Object.keys(SIGNAL_EXIT)) process.off(sig, forward);
+    }
+    if (result.error) {
+      err(`diary run: cannot start "${command[0]}": ${result.error.message}`);
+      process.exitCode = result.error.code === 'ENOENT' ? 127 : 126;
+      return;
+    }
+    if (result.signal) {
+      err(`diary run: command stopped by ${result.signal}; nothing was written back.`);
+      process.exitCode = SIGNAL_EXIT[result.signal] ?? 128 + (os.constants.signals[result.signal] || 0);
+      return;
+    }
+    process.exitCode = result.code;
+    if (result.code !== 0) {
+      err(`diary run: command exited with ${result.code}; nothing was written back.`);
+      return;
+    }
+
+    // Write back new or changed regular files under --out (symlinks are ignored).
+    const outDir = outFolder ? path.join(dir, ...outFolder.split('/')) : dir;
+    const written = [];
+    const local = fs.existsSync(outDir) && fs.lstatSync(outDir).isDirectory() ? collectLocalFiles(outDir) : [];
+    for (const f of local.sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
+      let target;
+      try {
+        target = normalizePath(outFolder ? `${outFolder}/${f.rel}` : f.rel);
+      } catch (e) {
+        err(`diary run: skipped ${f.rel}: ${e.message}`);
+        process.exitCode = 1;
+        continue;
+      }
+      const data = fs.readFileSync(f.abs);
+      try {
+        if (v.stat(target)?.kind === 'file') {
+          const prev = v.readFile(target).data;
+          const same = prev.equals(data);
+          prev.fill(0);
+          if (same) continue;
+        }
+        v.writeFile(target, data);
+        written.push(target);
+      } catch (e) {
+        if (!(e instanceof VaultError || e instanceof PathError)) throw e;
+        err(`diary run: skipped ${target}: ${e.message}`);
+        process.exitCode = 1;
+      } finally {
+        data.fill(0);
+      }
+    }
+    if (written.length) err(`diary run: wrote ${written.length} file(s) to the diary:\n${written.map((p) => `  ${p}`).join('\n')}`);
+    else err(`diary run: no new or changed files under ${outFolder || '(diary root)'}/`);
+  } finally {
+    wipe();
+    process.off('exit', wipe);
+    v.close();
+  }
 }
 
 // ------------------------------------------------------------------ context
@@ -668,7 +813,7 @@ const commands = {
   async search(pos, opts) {
     if (!pos.length) throw new UsageError('Usage: diary search <query>');
     const v = openVault(opts);
-    const res = v.search(pos.join(' '), { regex: !!opts.regex, folder: opts.in ? normalizePath(opts.in) : '' });
+    const res = v.search(pos.join(' '), { regex: !!opts.regex, folder: opts.in ? normalizePath(opts.in.at(-1)) : '' });
     if (opts.json) out(JSON.stringify(res, null, 2));
     else {
       for (const r of res) out(r.line ? `${r.path}:${r.line}: ${r.snippet}` : `${r.path} (name match)`);
@@ -821,22 +966,8 @@ const commands = {
     const st = v.stat(src);
     if (!st) throw new VaultError(`No such file or folder: ${src}`, 'notfound');
     const files = st.kind === 'file' ? [st] : v.list().filter((e) => e.kind === 'file' && isWithin(e.path, src));
-    const seen = new Map();
-    for (const e of files) {
-      const k = e.path.toLowerCase();
-      if (seen.has(k)) {
-        throw new VaultError(`"${seen.get(k)}" and "${e.path}" differ only in letter case and would overwrite each other on some systems; rename one first.`, 'invalid');
-      }
-      seen.set(k, e.path);
-    }
-    for (const e of files) {
-      const rel = st.kind === 'file' ? '' : src ? e.path.slice(src.length + 1) : e.path;
-      const target = st.kind === 'file' ? dst : path.resolve(dst, ...normalizePath(rel).split('/'));
-      if (st.kind !== 'file' && !target.startsWith(dst + path.sep)) throw new VaultError(`Unsafe path in vault: ${e.path}`, 'invalid');
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-      fs.rmSync(target, { force: true }); // so the 0600 mode applies even when replacing a file
-      fs.writeFileSync(target, v.readFile(e.path).data, { mode: 0o600, flag: 'wx' });
-    }
+    if (st.kind === 'file') decryptFiles(v, files, () => dst);
+    else decryptFiles(v, files, (e) => (src ? e.path.slice(src.length + 1) : e.path), dst);
     out(`Exported ${files.length} decrypted file(s) to ${dst}`);
     v.close();
   },
@@ -894,6 +1025,11 @@ const commands = {
     out('Installed: git now runs .githooks/pre-commit, which blocks plaintext from being committed.');
   },
 
+  async run(pos, opts, tail) {
+    if (pos.length) throw new UsageError(`Put the command after "--": diary run [--in <folder>]... [--out <folder>] -- <command> [args...]`);
+    await runCommand(opts, tail);
+  },
+
   async help() {
     out(HELP);
   },
@@ -917,7 +1053,8 @@ const OPTIONS = {
   port: { type: 'string', short: 'p' },
   host: { type: 'string' },
   message: { type: 'string', short: 'm' },
-  in: { type: 'string' },
+  in: { type: 'string', multiple: true },
+  out: { type: 'string' },
   recursive: { type: 'boolean', short: 'r' },
   json: { type: 'boolean' },
   regex: { type: 'boolean' },
@@ -946,13 +1083,20 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   try {
-    if (rest.includes('--help') || rest.includes('-h')) {
+    // For `run`, everything after "--" is the user's command, not diary options.
+    let optArgs = rest;
+    let tail = null;
+    if (name === 'run' && rest.includes('--')) {
+      optArgs = rest.slice(0, rest.indexOf('--'));
+      tail = rest.slice(rest.indexOf('--') + 1);
+    }
+    if (optArgs.includes('--help') || optArgs.includes('-h')) {
       const lines = HELP.split('\n').filter((l) => new RegExp(`^  ${name.replace(/[^a-z-]/g, '')}\\b`).test(l));
       out(lines.length ? lines.join('\n') : HELP);
       return;
     }
-    const { values, positionals } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true });
-    await cmd(positionals, values);
+    const { values, positionals } = parseArgs({ args: optArgs, options: OPTIONS, allowPositionals: true, strict: true });
+    await cmd(positionals, values, tail);
   } catch (e) {
     if (e instanceof UsageError || e instanceof git.SyncError || e instanceof VaultError || e instanceof PathError || e instanceof DiaryKeyError || e instanceof RangeError || e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || e.code === 'ENOENT') {
       err(`diary: ${e.message}`);

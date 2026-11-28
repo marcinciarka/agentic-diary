@@ -185,6 +185,7 @@ diary tree [folder]               folder tree
 diary recent [--limit N]          recently changed files
 diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
+diary run [--in F]... [--out F] -- <cmd> [args...]   run a script on decrypted copies in a private temp dir
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
 diary config [key value]          settings: timezone, dailyPath, locale, recentDays, contextPinned, …
@@ -206,6 +207,28 @@ command, run `npm link`.
 | `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
 | `contextMaxBytes` | `200000`                               | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
+
+## Scripts on diary data
+
+Keep small scripts and their data in the diary and run them without
+decrypting anything into the repository:
+
+```sh
+./diary run --in memes/templates --in memes/data --out memes/out -- python3 memes/templates/make.py
+```
+
+`run` decrypts each `--in` folder (or file), keeping its diary path, into a
+private temp dir under the system temp folder (mode 700, refused if it is
+inside the project). The command runs there, with `DIARY_RUN_DIR` set to that
+dir and without `DIARY_KEY`/`DIARY_KEY_FILE` in its environment. If it exits
+with 0, files that are new or changed under `--out` (default: the first
+`--in`) are encrypted back and listed. Deleted files are not deleted in the
+diary, and symlinks are ignored. The temp dir is always removed, also on an
+error or Ctrl+C. Removed means unlinked, not overwritten. The exit code is the
+command's.
+
+For a single file a pipe is enough:
+`./diary cat --raw data/x.json | python3 transform.py | ./diary write data/x.json`.
 
 ## Images in entries
 
