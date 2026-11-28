@@ -68,7 +68,13 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   keep `recentDays` in `.diary/config.json` small if you don't want much
   history loaded every time. `contextPinned` files are sent in every session,
   `contextExclude` keeps files out of the recent entries, and
-  `contextMaxBytes` caps the total.
+  `contextMaxBytes` caps the total. In Claude Code the shipped
+  `SessionStart` hook loads this context into every session in this project
+  that has the key, before you ask anything. It never prints the key and
+  stays under Claude Code's 10,000-character hook limit, so Claude Code does
+  not save it to a separate file. Remove the `hooks` entry from
+  `.claude/settings.json` if you would rather load the context only on
+  request.
 * **Cloud agent sessions** (e.g. Claude Code on the web or mobile): the key is
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)

@@ -95,7 +95,13 @@ want:
 
 > What did I write about the job interview last month?
 
-The agent runs `./diary context` first. That loads your **encrypted personal
+In Claude Code, a session-start hook in `.claude/settings.json` runs
+`./diary context --hook` and puts the context into the session for you.
+Without a key it prints only `diary locked: set DIARY_KEY or DIARY_KEY_FILE`
+and the session starts normally. Claude Code limits hook output to 10,000
+characters, so the hook version is shortened when needed and tells the agent
+to run `./diary context` for the rest. Other agents run `./diary context`
+first. That loads your **encrypted personal
 instructions** (`.diary/instructions.md`), your settings and recent entries,
 so it knows your style, the people in your life and where things go. Edit those
 instructions in the web app, or with

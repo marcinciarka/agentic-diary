@@ -11,7 +11,10 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
 
 ## Steps
 
-1. **Load context:** run `./diary context`. Read the owner's personal
+1. **Load context:** if the conversation already holds the diary context
+   from the session-start hook ("Loaded by the session-start hook"), use it
+   and skip this step, unless it says it was shortened or may be stale.
+   Otherwise run `./diary context`. Read the owner's personal
    instructions in its output and follow them (language, tone, where things go).
    If it fails because no key is set, tell the user to set `DIARY_KEY` (or
    `DIARY_KEY_FILE`, the path of a file containing the key) and stop.

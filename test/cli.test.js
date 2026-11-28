@@ -409,6 +409,82 @@ describe('context: pinned, excluded, journal first, size guard', () => {
   });
 });
 
+describe('context --hook (SessionStart)', () => {
+  const LOCKED = 'diary locked: set DIARY_KEY or DIARY_KEY_FILE\n';
+
+  test('without a key or a vault it prints one neutral line and exits 0', () => {
+    const ctx = initVault();
+    let r = runCli(['context', '--hook'], { vault: ctx.dir });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, LOCKED);
+    r = runCli(['context', '--hook'], { vault: path.join(tmpDir(), 'none'), key: ctx.key });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, LOCKED);
+    assert.ok(!r.stdout.includes(ctx.key));
+  });
+
+  test('a wrong or unreadable key still exits 0 with one line and no key', () => {
+    const ctx = initVault();
+    const other = generateKey();
+    for (const env of [{ DIARY_KEY: other }, { DIARY_KEY: 'adk1-broken' }, { DIARY_KEY_FILE: path.join(tmpDir(), 'missing') }]) {
+      const r = runCli(['context', '--hook'], { vault: ctx.dir, env });
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /^diary locked: [^\n]*\n$/);
+      assert.ok(!r.stdout.includes(other) && !r.stderr.includes(other));
+    }
+  });
+
+  test('with DIARY_KEY_FILE it prints the context, marked as loaded by the hook', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['note', 'hook sees this']);
+    const kf = path.join(tmpDir(), 'key');
+    fs.writeFileSync(kf, ctx.key + '\n', { mode: 0o600 });
+    const r = runCli(['context', '--hook'], { vault: ctx.dir, env: { DIARY_KEY_FILE: kf } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^# Diary context/);
+    assert.match(r.stdout, /hook sees this/);
+    assert.match(r.stdout, /Loaded by the session-start hook/);
+    assert.ok(!r.stdout.includes('shortened'));
+    assert.ok(!r.stdout.includes(ctx.key));
+  });
+
+  test('stays under the 10,000-character hook limit and says how to get the rest', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['write', 'topics/now.md', '--text', 'current state']);
+    run(ctx, ['config', 'contextPinned', '["topics/*.md"]']);
+    for (let i = 0; i < 6; i++) run(ctx, ['write', `notes/n${i}.md`, '--text', `note ${i} ` + 'y'.repeat(3000)]);
+    let r = run(ctx, ['context', '--hook']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(r.stdout.length < 10000, `hook output is ${r.stdout.length} chars`);
+    assert.match(r.stdout, /path="topics\/now\.md"/);
+    assert.match(r.stdout, /session-start hook limit/);
+    assert.match(r.stdout, /shortened to fit the session-start hook\. Run "\.\/diary context"/);
+    // Very long personal instructions alone: cut, still under the limit.
+    run(ctx, ['write', '.diary/instructions.md', '--text', 'ż'.repeat(12000)]);
+    r = run(ctx, ['context', '--hook']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(r.stdout.length < 10000, `hook output is ${r.stdout.length} chars`);
+    assert.ok(!r.stdout.includes('�'), 'no broken character at the cut');
+    assert.match(r.stdout, /shortened/);
+  });
+
+  test('the shipped SessionStart hook command works from any cwd without a TTY', () => {
+    const settings = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude', 'settings.json'), 'utf8'));
+    const cmd = settings.hooks.SessionStart[0].hooks[0].command;
+    assert.match(cmd, /context --hook/);
+    const ctx = ctxWithUtc();
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: ROOT, DIARY_VAULT: ctx.dir };
+    delete env.DIARY_KEY;
+    delete env.DIARY_KEY_FILE;
+    let r = spawnSync('sh', ['-c', cmd], { cwd: tmpDir(), env, input: '', encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, LOCKED);
+    r = spawnSync('sh', ['-c', cmd], { cwd: tmpDir(), env: { ...env, DIARY_KEY: ctx.key }, input: '', encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^# Diary context/);
+  });
+});
+
 describe('write / append / cat', () => {
   test('write via --text and via stdin; --create-only', () => {
     const ctx = initVault();

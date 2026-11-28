@@ -39,6 +39,14 @@ instructions are encrypted: load them with `./diary context`.
    file always loaded, or never loaded (big data files), set
    `./diary config contextPinned '["topics/*.md"]'` or
    `./diary config contextExclude '["**/*.json"]'` (JSON arrays of globs).
+
+   In Claude Code a `SessionStart` hook (`.claude/settings.json`) runs
+   `./diary context --hook` and puts its output into the conversation, marked
+   "Loaded by the session-start hook". If that is already in the
+   conversation, don't run `./diary context` again, unless the hook said the
+   context was shortened, or it may be stale (you or someone else wrote to
+   the diary since, or the session was resumed much later). If the hook
+   printed "diary locked", no key is set: see the end of this file.
 2. Write:
    - note into today's entry (adds a `## HH:MM` heading):
      ```sh
