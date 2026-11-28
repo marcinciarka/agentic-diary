@@ -164,7 +164,7 @@ diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
-diary config [key value]          settings: timezone, dailyPath, locale, recentDays
+diary config [key value]          settings: timezone, dailyPath, locale, recentDays, theme
 diary status | verify [--fix] | check | rotate-key | recover | import | export | install-hooks | keygen
 ```
 
@@ -177,8 +177,9 @@ command, run `npm link`.
 |--------------|---------------------------------------------|-------------------------------------------|
 | `dailyPath`  | `journal/{YYYY}/{MM}/{YYYY}-{MM}-{DD}.md`   | where `note` / Today write                |
 | `timezone`   | system time zone at `init`                  | IANA zone used for "today" and timestamps |
-| `locale`     | `en-GB`                                     | language of the daily heading             |
+| `locale`     | `en-GB`                                     | language of the daily heading, and of dates and plural forms in the web app |
 | `recentDays` | `7`                                         | how much history `diary context` loads    |
+| `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
 
 ## Images in entries
 

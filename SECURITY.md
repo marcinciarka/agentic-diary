@@ -58,7 +58,10 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 
 * **DIARY_KEY / DIARY_KEY_FILE**: whoever can read your environment or key
   file can read the diary. Prefer `DIARY_KEY_FILE` with `chmod 600` on your
-  own machine.
+  own machine. `diary init` offers to save the key to `~/.diary-key` with mode
+  600, and points Claude Code at it through `.claude/settings.local.json`
+  (git-ignored). Answer no if you would rather keep the key only in a password
+  manager.
 * **AI agents**: whatever the agent reads or writes (`diary context`,
   `diary cat`, your notes) is sent to the model provider like any other
   conversation. Choose a provider and settings you're comfortable with, and
@@ -76,8 +79,10 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   merge work branches without opening descriptive PRs.
 * **Agent permissions**: `.claude/settings.json` pre-approves only diary
   commands that read or add content. `attach`, `mv`, `rm`, `export` and
-  `rotate-key` still ask. `attach` refuses system, hidden and key files unless
-  `--any-path` is given, and the CLI drops `DIARY_KEY` from its environment
+  `rotate-key` still ask. `attach` refuses system locations (`/proc`, `/sys`,
+  `/dev`, `/etc`, `/run`, also when reached through a symlink such as macOS
+  `/private/etc`), hidden files and the key file unless `--any-path` is
+  given, and the CLI drops `DIARY_KEY` from its environment
   before starting any other program. A permission allow-list is not a
   sandbox, though: an agent that can run arbitrary shell commands can read
   its own environment, including the key.
@@ -96,6 +101,14 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
     `nosniff`, so a malicious SVG or HTML file can't run scripts.
   * Markdown is rendered with an escape-first renderer, so raw HTML is never
     interpreted.
+  * Live updates (`/api/events`) need the same session token; the stream ends
+    when the session ends or the diary is locked.
+  * Your own theme (`.diary/theme.css`) is applied as a constructed
+    stylesheet. It can restyle the page but the CSP still blocks every
+    external `url()`, font and `@import`, so a theme cannot make the browser
+    contact anyone. Label overrides (`.diary/labels.json`) are inserted as
+    plain text, never as HTML. Both are encrypted in the vault, so the unlock
+    screen always shows the defaults.
   * Listening on other interfaces needs `--allow-remote`. Use an SSH tunnel
     instead.
 
