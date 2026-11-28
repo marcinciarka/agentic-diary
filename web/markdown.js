@@ -43,7 +43,9 @@ const NAMED_ENTITIES = {
   lpar: '(', rpar: ')', period: '.', comma: ',', num: '#', quest: '?',
   excl: '!', semi: ';', equals: '=', percnt: '%', plus: '+', commat: '@',
 };
-const ENTITY_RE = /&(?:#[xX]([0-9a-fA-F]{1,8})|#([0-9]{1,8})|([A-Za-z][A-Za-z0-9]{1,31}));?/g;
+// Numeric references may omit the ";" (as browsers allow), named ones must
+// have it, so ordinary query strings like "?a=1&num=10" stay intact.
+const ENTITY_RE = /&(?:#[xX]([0-9a-fA-F]{1,8});?|#([0-9]{1,8});?|([A-Za-z][A-Za-z0-9]{1,31});)/g;
 
 function decodeEntities(s) {
   if (s.indexOf('&') === -1) return s;
@@ -74,9 +76,9 @@ const SCHEME_RE = /^([A-Za-z][A-Za-z0-9+.\-]*):/;
  * check cannot be bypassed by entities, case, whitespace or control chars.
  * Returns {url, scheme} (scheme '' for relative URLs) or null if unusable.
  */
-export function sanitizeUrl(raw) {
+export function sanitizeUrl(raw, { decode = true } = {}) {
   if (typeof raw !== 'string') return null;
-  let u = decodeEntities(raw);
+  let u = decode ? decodeEntities(raw) : raw;
   u = u.replace(/[\t\n\r]/g, '');            // the URL parser removes these anywhere
   u = trimC0(u);
   if (/[\u0000-\u001f\u007f]/.test(u)) return null;
@@ -105,7 +107,7 @@ function resolveLinkSafe(rawUrl, ctx) {
     r = ctx.opts.resolveLink(u.url);
     if (!r || typeof r.href !== 'string') return null;
     // Defence in depth: re-check whatever the callback produced.
-    const v = sanitizeUrl(r.href);
+    const v = sanitizeUrl(r.href, { decode: false }); // already decoded; do not decode twice
     if (!v || (v.scheme !== '' && !LINK_SCHEMES.has(v.scheme))) return null;
     return { href: v.url, external: !!r.external };
   }
@@ -132,7 +134,7 @@ function imageHtml(rawUrl, alt, title, ctx) {
     if (typeof ctx.opts.resolveImage === 'function') {
       const r = ctx.opts.resolveImage(u.url);
       if (typeof r === 'string') {
-        const v = sanitizeUrl(r);
+        const v = sanitizeUrl(r, { decode: false });
         if (v && v.scheme === '' && v.url !== '') src = v.url;
       }
     } else {
@@ -541,7 +543,9 @@ function parseList(lines, start, depth, ctx) {
 
 const AUTOLINK_RE = /<([A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>\u0000]*)>/y;
 const EMAIL_RE = /<([A-Za-z0-9.!#$%&'*+\/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*)>/y;
-const BARE_URL_RE = /https?:\/\/[^\s<>\u0000]+/iy;
+const MAX_BARE_URL = 2048;
+// The first character after "//" must start a host, so "http:///" never matches.
+const BARE_URL_RE = /https?:\/\/[^\s<>\u0000\/?#][^\s<>\u0000]{0,2040}/iy;
 const ALNUM_RE = /[\p{L}\p{N}]/u;
 
 function renderInline(text, ctx) {
@@ -680,19 +684,19 @@ function plainText(s) {
 }
 
 function trimBareUrl(u) {
+  // Count parentheses once, then keep the balance up to date while trimming.
+  let open = 0;
+  let close = 0;
+  for (let k = 0; k < u.length; k++) {
+    const c = u.charCodeAt(k);
+    if (c === 40) open++;
+    else if (c === 41) close++;
+  }
   let end = u.length;
-  for (;;) {
+  while (end > 0) {
     const c = u[end - 1];
     if ('?!.,:;*_~\'"'.indexOf(c) !== -1) { end--; continue; }
-    if (c === ')') {
-      let open = 0;
-      let close = 0;
-      for (let k = 0; k < end; k++) {
-        if (u[k] === '(') open++;
-        else if (u[k] === ')') close++;
-      }
-      if (close > open) { end--; continue; }
-    }
+    if (c === ')' && close > open) { close--; end--; continue; }
     break;
   }
   return u.slice(0, end);
@@ -801,17 +805,18 @@ function renderRange(st, start, end, inLink) {
           BARE_URL_RE.lastIndex = i;
           const m = BARE_URL_RE.exec(s);
           if (m) {
-            const u = trimBareUrl(s.slice(i, Math.min(end, i + m[0].length)));
-            if (/^https?:\/\/[^/?#]/i.test(u)) {
-              const r = resolveLinkSafe(u, ctx);
-              if (r) {
-                flushTo(i);
-                html(linkHtml(r.href, null, r.external, escapeHtml(u)));
-                i += u.length;
-                seg = i;
-                continue;
-              }
+            const u = trimBareUrl(s.slice(i, Math.min(end, i + m[0].length, i + MAX_BARE_URL)));
+            const r = /^https?:\/\/[^/?#]/i.test(u) ? resolveLinkSafe(u, ctx) : null;
+            if (r) {
+              flushTo(i);
+              html(linkHtml(r.href, null, r.external, escapeHtml(u)));
+              i += u.length;
+              seg = i;
+              continue;
             }
+            // Not linkable: keep it as plain text and do not rescan it.
+            i += Math.max(1, u.length);
+            continue;
           }
         }
         i++;

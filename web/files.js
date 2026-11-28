@@ -3,29 +3,44 @@
 // <img src> and <a href download> cannot send the bearer token, so files are
 // fetched with fetch() and shown through object URLs. Object URLs live in a
 // registry and are revoked on navigation and on lock (revokeAll).
+//
+// Security: a blob: URL has the app's origin. If it were opened top-level and
+// contained active content (SVG, HTML) its script would run with access to
+// the session token. So blob: URLs are only ever created for allow-listed
+// raster image types, with the type forced by us (never the server's
+// Content-Type), and downloads use application/octet-stream.
 
 import { api } from './api.js';
+import { safeImageType } from './paths.js';
+
 const FILE_PREFIX = '/api/file?path=';
+const FAILURE_TTL = 5000; // ms to remember that an image could not be loaded
 
 let generation = 0;
 const cache = new Map();   // key -> Promise<string|null>
 const live = new Set();    // object URLs currently alive
 
-/** Object URL for a diary file, or null if it cannot be loaded. */
-export function blobUrl(path, rev = '') {
+/**
+ * Object URL for a diary image, or null if it is not a safe raster image or
+ * cannot be loaded. `mime` is the type from the tree (optional).
+ */
+export function imageUrl(path, rev = '', mime = '') {
+  const type = safeImageType(path, mime);
+  if (!type) return Promise.resolve(null);
   const key = path + '\u0000' + (rev || '');
   if (cache.has(key)) return cache.get(key);
   const gen = generation;
   const p = (async () => {
     try {
       const res = await api.readFile(path);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      if (gen !== generation) { URL.revokeObjectURL(url); return null; }
+      const buf = await res.arrayBuffer();
+      if (gen !== generation) return null;
+      const url = URL.createObjectURL(new Blob([buf], { type }));
       live.add(url);
       return url;
     } catch {
-      if (gen === generation) cache.delete(key);
+      // Negative cache: do not refetch on every preview keystroke.
+      setTimeout(() => { if (gen === generation && cache.get(key) === p) cache.delete(key); }, FAILURE_TTL);
       return null;
     }
   })();
@@ -42,13 +57,13 @@ export function revokeAll() {
 }
 
 /**
- * Point an <img> at a diary file. The image is marked busy while loading and
- * gets the class "broken" (and onError is called) if it cannot be loaded.
+ * Point an <img> at a diary image. Adds the class "broken" (and calls
+ * onError) if it cannot be shown.
  */
-export async function loadImage(img, path, rev, onError) {
+export async function loadImage(img, path, rev, mime, onError) {
   img.removeAttribute('src');
   img.classList.add('pending');
-  const url = await blobUrl(path, rev);
+  const url = await imageUrl(path, rev, mime);
   img.classList.remove('pending');
   if (url) {
     img.addEventListener('error', () => { img.classList.add('broken'); if (onError) onError(); }, { once: true });
@@ -62,10 +77,10 @@ export async function loadImage(img, path, rev, onError) {
 /**
  * Insert renderer HTML into `container` without letting the browser fetch
  * any image directly: the HTML is parsed into an inert <template> first, and
- * every image that points at /api/file is loaded through blobUrl().
- * `revOf(path)` may return a revision used as cache key.
+ * every image that points at /api/file is loaded through imageUrl().
+ * `metaOf(path)` may return {rev, mime} from the tree.
  */
-export function setRenderedHtml(container, html, revOf = () => '') {
+export function setRenderedHtml(container, html, metaOf = () => null) {
   const tpl = document.createElement('template');
   tpl.innerHTML = html; // output of the escape-first Markdown renderer only
   const pending = [];
@@ -78,14 +93,17 @@ export function setRenderedHtml(container, html, revOf = () => '') {
     pending.push([img, path]);
   }
   container.replaceChildren(tpl.content);
-  for (const [img, path] of pending) loadImage(img, path, revOf(path));
+  for (const [img, path] of pending) {
+    const meta = metaOf(path) || {};
+    loadImage(img, path, meta.rev, meta.mime);
+  }
 }
 
-/** Download a diary file through a temporary object URL. */
+/** Download a diary file through a temporary, inert object URL. */
 export async function downloadFile(path, name) {
   const res = await api.readFile(path);
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
+  const buf = await res.arrayBuffer();
+  const url = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
