@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { encryptBlob, randomId } from '../src/crypto.js';
-import { checkStaged, stagedVaultBlobs, readStaged } from '../src/hook.js';
+import { checkStaged, stagedVaultBlobs, readStaged, isAllowedProjectFile } from '../src/hook.js';
 import { FORMAT, VAULT_GITIGNORE } from '../src/vault.js';
 import { initGitRepo, git, ROOT } from './helpers.js';
 
@@ -117,6 +117,7 @@ describe('pre-commit hook (src/hook.js)', () => {
       'srcx/a.js', 'vaultx/m/' + 'a'.repeat(32), 'my photo.jpg', 'sub/src/x.js', '.env', 'NOTES.txt', 'README.md.bak',
       'docs/photo.jpg', 'docs/scan.pdf', '.claude/settings.local.json', '.claude/notes.md', 'test/fixture.jpg', 'src/data.csv', 'src/x.sh', 'src/noext',
       'bin/diary', 'web/photo.png', '.githooks/x.sh', '.claude/skills/diary/photo.png', '.github/secrets.env',
+      'test/fixture.json', 'web/photo.txt', 'docs/notes.txt', '.claude/skills/diary/notes.txt', 'src/x.md', 'src/data.json', 'web/data.json',
     ]) {
       const repo = fresh();
       put(repo, rel, 'content');
@@ -130,7 +131,7 @@ describe('pre-commit hook (src/hook.js)', () => {
     const repo = fresh();
     for (const rel of [
       'src/crypto.js', 'src/deep/x.js', 'bin/diary.js', 'test/a.test.js', 'web/app.js', 'docs/FORMAT.md', '.github/workflows/x.yml',
-      '.githooks/pre-commit', '.claude/settings.json', '.claude/skills/diary/SKILL.md', 'web/icon.svg', 'web/app.css', 'src/data.JSON', 'src/X.JS', 'src/lib.mjs', 'src/lib.cjs', 'docs/a.yaml', '.github/workflows/y.yml', 'src/notes.txt', '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md',
+      '.githooks/pre-commit', '.claude/settings.json', '.claude/skills/diary/SKILL.md', 'web/icon.svg', 'web/app.css', 'web/favicon.svg', 'docs/X.md', 'src/X.JS', 'src/lib.mjs', 'src/lib.cjs', '.github/a.yaml', '.github/workflows/y.yml', '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md',
       'CLAUDE.md', 'AGENTS.md', 'LICENSE', 'diary',
     ]) put(repo, rel, 'ok');
     const r = runHook(repo);
@@ -328,5 +329,17 @@ describe('.githooks/pre-commit end to end', () => {
     assert.equal(git(repo, ['log', '--format=%s']).stdout.trim(), 'ok');
     r = git(repo, ['commit', '-q', '-m', 'forced'], { env: { DIARY_ALLOW_PLAINTEXT: '1' } });
     assert.equal(r.code, 0, r.stderr);
+  });
+});
+
+describe('isAllowedProjectFile', () => {
+  test('every tracked file of this repository outside vault/ is allowed', () => {
+    const files = git(ROOT, ['ls-files', '-z']).stdout.split('\0').filter((f) => f && !f.startsWith('vault/'));
+    assert.deepEqual(files.filter((f) => !isAllowedProjectFile(f)), []);
+  });
+
+  test('refuses unknown files and wrong extensions', () => {
+    for (const f of ['docs/draft.txt', 'notes.md', 'src/a.json', '.githooks/x.js', 'unknown/a.js']) assert.equal(isAllowedProjectFile(f), false, f);
+    for (const f of ['src/a.js', 'README.md', '.githooks/pre-commit', 'docs/x.md']) assert.equal(isAllowedProjectFile(f), true, f);
   });
 });

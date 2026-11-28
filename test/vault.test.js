@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  Vault, VaultError, checkVaultFormat, validateMeta, CONFIG_PATH, INSTRUCTIONS_PATH, DEFAULT_INSTRUCTIONS, FORMAT, VAULT_GITIGNORE,
+  Vault, VaultError, DATA_PAD, checkVaultFormat, validateMeta, CONFIG_PATH, INSTRUCTIONS_PATH, DEFAULT_INSTRUCTIONS, FORMAT, VAULT_GITIGNORE,
 } from '../src/vault.js';
-import { generateKey, parseKey, encryptBlob, decryptBlob, DiaryKeyError, randomId } from '../src/crypto.js';
+import { generateKey, parseKey, padmeLength, encryptBlob, decryptBlob, DiaryKeyError, randomId } from '../src/crypto.js';
 import { PathError } from '../src/paths.js';
 import { initVault, tmpDir, walkFiles } from './helpers.js';
 
@@ -1197,4 +1197,25 @@ test('search: all words must occur in the file, in any order', () => {
   assert.deepEqual(res.map((r) => r.line), [1, 2]);
   assert.equal(vault.search('anna').filter((r) => r.line).length, 2);
   assert.deepEqual(vault.search('   '), []);
+});
+
+describe('data blob minimum size', () => {
+  test('small files all get a 4 KiB blob, larger ones grow, all read back', () => {
+    assert.equal(padmeLength(DATA_PAD), DATA_PAD);
+    const { dir, vault } = initVault();
+    const sizes = {};
+    for (const n of [0, 1, 4092, 4093]) {
+      const before = new Set(ls(path.join(dir, 'd')));
+      const data = Buffer.alloc(n, 97);
+      vault.writeFile(`f${n}.txt`, data);
+      const [id] = ls(path.join(dir, 'd')).filter((x) => !before.has(x));
+      sizes[n] = fs.statSync(path.join(dir, 'd', id)).size;
+      assert.deepEqual(vault.readFile(`f${n}.txt`).data, data);
+    }
+    assert.equal(sizes[0], 48 + DATA_PAD + 16);
+    assert.equal(sizes[1], sizes[0]);
+    assert.equal(sizes[4092], sizes[0]);
+    assert.ok(sizes[4093] > sizes[0]);
+    assert.deepEqual(checkVaultFormat(dir).problems, []);
+  });
 });

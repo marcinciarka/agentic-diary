@@ -1,42 +1,41 @@
 // Tiny glob matcher for diary paths ("/"-separated, no leading slash).
 //   *   any characters except "/"
-//   **  any characters including "/" (as a whole segment: "a/**/b", "**/x", "data/**")
+//   **  any number of whole folders, including none (as a whole segment: "a/**/b", "**/x", "data/**")
 //   ?   one character except "/"
 // Everything else matches literally. No braces, no character classes.
+// "a**b" inside a segment is just a "*". Matching is linear-time (no regex), so a
+// hand-edited pattern cannot cause catastrophic backtracking.
 
-const cache = new Map();
-
-export function globToRegExp(pattern) {
+function check(pattern) {
   if (typeof pattern !== 'string' || !pattern.trim()) throw new TypeError('Glob pattern must be a non-empty string.');
-  if (cache.has(pattern)) return cache.get(pattern);
-  const p = pattern.trim().replace(/^\/+/, '');
-  let re = '';
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === '*' && p[i + 1] === '*') {
-      const atStart = i === 0 || p[i - 1] === '/';
-      const atEnd = i + 2 === p.length || p[i + 2] === '/';
-      if (atStart && p[i + 2] === '/') {
-        re += '(?:.*/)?'; // "**/" matches zero or more whole folders
-        i += 2;
-      } else if (atStart && atEnd) {
-        re += '.*';
-        i += 1;
-      } else {
-        re += '[^/]*'; // "a**b" is just a "*"
-        i += 1;
-      }
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+}
+
+export function validateGlob(pattern) {
+  check(pattern);
+}
+
+// Two-pointer wildcard match; on mismatch it backs up only to the last "*" (O(p*s)).
+// `eq(p, s)` compares pattern item p with subject item s ("?" handled by the caller via eq).
+function wild(pat, str, isStar, eq) {
+  let p = 0, s = 0, star = -1, mark = 0;
+  while (s < str.length) {
+    if (p < pat.length && isStar(pat[p])) { star = p++; mark = s; }
+    else if (p < pat.length && eq(pat[p], str[s])) { p++; s++; }
+    else if (star >= 0) { p = star + 1; s = ++mark; }
+    else return false;
   }
-  const rx = new RegExp(`^${re}$`, 'u');
-  cache.set(pattern, rx);
-  return rx;
+  while (p < pat.length && isStar(pat[p])) p++;
+  return p === pat.length;
+}
+
+function matchSegment(pat, seg) {
+  return wild([...pat], [...seg], (c) => c === '*', (c, ch) => c === '?' || c === ch);
 }
 
 export function matchGlob(pattern, p) {
-  return globToRegExp(pattern).test(p);
+  check(pattern);
+  const pat = pattern.trim().replace(/^\/+/, '').split('/');
+  return wild(pat, p.split('/'), (seg) => seg === '**', matchSegment);
 }
 
 export function matchAny(patterns, p) {

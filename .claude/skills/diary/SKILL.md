@@ -61,7 +61,8 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
 
 To change `.diary/instructions.md`, run `./diary cat .diary/instructions.md`,
 edit the text, and write the **whole** file back with
-`./diary write .diary/instructions.md` (quoted heredoc). Replace lines that
+`./diary settings-write .diary/instructions.md` (quoted heredoc; this command
+is deliberately not pre-approved, so the owner is asked to confirm). Replace lines that
 conflict with the new instruction instead of appending, and show the user the
 change. For settings use `./diary config <key> <value>`, e.g.
 `./diary config timezone Europe/Warsaw`.
@@ -74,6 +75,7 @@ first and write the whole file back. Never edit `web/` or `src/` for this.
 ## Running scripts on diary data
 
 For one file, pipe it: `./diary cat --raw data/x.json | python3 t.py | ./diary write data/x.json`.
+Always use `--raw` when piping `cat` into another command, or `cat` pages its output under Claude Code.
 Binary files (PDF, images) can be piped into a tool the same way
 (`./diary cat --raw scan.pdf | pdftotext - -`). For scripts that need whole
 folders, use
@@ -96,6 +98,7 @@ day, not from whenever the page is read.
 
 Answer questions about the past with `./diary search <words>`, `./diary cat <path>`,
 `./diary recent` and `./diary ls -r <folder>`. Quote only what is needed.
+Long files come in pages: `cat` ends with a `[truncated: ...]` line, so continue with `./diary cat <path> --offset <N>`.
 
 ## Request
 

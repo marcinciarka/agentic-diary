@@ -20,9 +20,16 @@ export function childEnv() {
   return env;
 }
 
-function git(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
+function git(cwd, args, extraEnv) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...childEnv(), ...extraEnv } });
 }
+
+/** Midnight UTC of the day of `now`: commits carry the date, not the time of day. */
+export function syncDate(now = new Date()) {
+  return now.toISOString().slice(0, 10) + 'T00:00:00Z';
+}
+
+const dateEnv = () => ({ GIT_AUTHOR_DATE: syncDate(), GIT_COMMITTER_DATE: syncDate() });
 
 function tryGit(cwd, args) {
   try {
@@ -30,6 +37,12 @@ function tryGit(cwd, args) {
   } catch {
     return null;
   }
+}
+
+/** Point core.hooksPath at .githooks unless it is already set. Never throws. True if it set it. */
+export function ensureHooksInstalled(root) {
+  if (tryGit(root, ['config', '--get', 'core.hooksPath']) || !fs.existsSync(path.join(root, '.githooks', 'pre-commit'))) return false;
+  return tryGit(root, ['config', 'core.hooksPath', '.githooks']) !== null;
 }
 
 export function repoRoot(dir) {
@@ -73,9 +86,7 @@ export function sync(vaultDir, {
   if (branch === 'HEAD') throw new SyncError('Detached HEAD: check out a branch first.');
 
   // Make sure the pre-commit guard is active for manual commits too.
-  if (!tryGit(root, ['config', '--get', 'core.hooksPath']) && fs.existsSync(path.join(root, '.githooks', 'pre-commit'))) {
-    tryGit(root, ['config', 'core.hooksPath', '.githooks']);
-  }
+  ensureHooksInstalled(root);
 
   git(root, ['add', '--all', '--', rel]);
   const problems = checkStaged(root, { vaultPrefix: rel, expectedFixed: (n) => fixed[n] ?? null });
@@ -97,7 +108,7 @@ export function sync(vaultDir, {
   const staged = git(root, ['diff', '--cached', '--name-only', '--', rel]).trim();
   let committed = false;
   if (staged) {
-    git(root, ['commit', '-q', '-m', message, '--', rel]);
+    git(root, ['commit', '-q', '-m', message, '--', rel], dateEnv());
     committed = true;
     log(`Committed ${staged.split('\n').length} encrypted file change(s).`);
   } else {
@@ -141,7 +152,7 @@ export function sync(vaultDir, {
       );
     }
     try {
-      git(root, ['rebase', '-q', '--autostash', '@{u}']);
+      git(root, ['rebase', '-q', '--autostash', '@{u}'], dateEnv());
     } catch (e) {
       tryGit(root, ['rebase', '--abort']);
       throw new SyncError(`Rebasing onto the remote failed and was aborted; resolve manually.\n${e.stderr || e.message}`);
@@ -161,7 +172,7 @@ export function sync(vaultDir, {
       // The working state is clean (e.g. after "diary recover"): squash the
       // outgoing diary commits so the old-key blobs never leave this machine.
       git(root, ['reset', '-q', '--soft', '@{u}']);
-      git(root, ['commit', '-q', '-m', message, '--', rel]);
+      git(root, ['commit', '-q', '-m', message, '--', rel], dateEnv());
       log('Squashed local diary commits so blobs written under an old key are not published.');
       bad = foreignOutgoingBlobs(root, rel, range, verifyBlob);
     }

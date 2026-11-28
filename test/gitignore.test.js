@@ -155,3 +155,17 @@ describe('.gitignore allow-list', () => {
     git(repo, ['reset', '-q']);
   });
 });
+
+describe('.claude/settings.json permissions', () => {
+  const perms = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude/settings.json'), 'utf8')).permissions;
+  test('denies the key file and env dumps', () => {
+    for (const d of ['Read(~/.diary-key)', 'Bash(env)', 'Bash(env:*)', 'Bash(printenv)', 'Bash(printenv:*)']) {
+      assert.ok(perms.deny.includes(d), d);
+    }
+  });
+  test('does not pre-approve settings-write, run or config', () => {
+    for (const p of ['Bash(./diary settings-write', 'Bash(./diary run', 'Bash(./diary config']) {
+      assert.ok(!perms.allow.some((a) => a.startsWith(p)), p);
+    }
+  });
+});

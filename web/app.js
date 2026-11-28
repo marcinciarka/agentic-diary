@@ -121,6 +121,9 @@ function handleUnauthorized() {
   // Keep a dirty editor alive so an expired session does not lose writing.
   if (state.editor && state.editor.isDirty()) {
     state.resumeEditor = true;
+    // The unlock screen must not show owner customisation; enterApp() re-applies it.
+    clearCustomization();
+    applyStaticLabels();
   } else {
     wipe({ keepHash: true });
   }

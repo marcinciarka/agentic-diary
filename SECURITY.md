@@ -20,14 +20,22 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
 
 * **The number of blobs**: how many files + folders you have in total (each
   has one fixed-size metadata blob; files also have a content blob).
-* **Approximate content sizes**: Padmé padding hides exact sizes, but a 4 MB
-  photo still looks different from a 2 KB note.
+* **Approximate content sizes**: with Padmé padding, sizes leak to within
+  about 3-6 %. Data blobs under 4 KiB all look the same, but a 4 MB photo
+  still looks different from a 2 KB note.
 * **When you write and how much**: git commit timestamps, and which blobs a
-  commit added and removed. Each write replaces a file's metadata and content
-  blobs with new random ids (nothing keeps an identity across commits), but a
-  commit that removes one content blob and adds a slightly larger one still
-  suggests "one file was edited and grew". Batch writes (`diary sync` less often)
-  if that matters to you.
+  commit added and removed. An edit deletes the old blobs and adds new ones in
+  the same commit, so commits link the old and new blobs of the same file and
+  show "one file was edited and grew". A rename or move rewrites only metadata
+  blobs (one per item in a moved folder), so renames, edits and folder sizes
+  are distinguishable. Batch writes (`diary sync` less often) if that matters
+  to you.
+* **Commit metadata**: the author name and email are public. Commits made by
+  `diary sync` carry only the date (midnight UTC), not the time of day or time
+  zone, but GitHub still records when you push, and commits made with plain
+  git keep their real time. Set a pseudonymous `git config user.name` and
+  `user.email` in this repository, and prefer a private repository with a
+  neutral name.
 * **That you use agentic-diary**: the code is in the repo.
 
 ## Cryptography
@@ -61,7 +69,11 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   own machine. `diary init` offers to save the key to `~/.diary-key` with mode
   600, and points Claude Code at it through `.claude/settings.local.json`
   (git-ignored). Answer no if you would rather keep the key only in a password
-  manager.
+  manager. The deny rules in `.claude/settings.json` stop Claude Code's Read
+  tool from opening `~/.diary-key` and stop the plain commands `env` and
+  `printenv`. They do not stop `cat ~/.diary-key` through Bash or other ways
+  to dump the environment, so they guard against accidents and are not a
+  sandbox.
 * **AI agents**: whatever the agent reads or writes (`diary context`,
   `diary cat`, your notes) is sent to the model provider like any other
   conversation. Choose a provider and settings you're comfortable with, and
@@ -75,6 +87,11 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   not save it to a separate file. Remove the `hooks` entry from
   `.claude/settings.json` if you would rather load the context only on
   request.
+* **Agent transcripts**: Claude Code stores tool output and heredoc text,
+  which is decrypted diary text, in `~/.claude/projects/<project>/*.jsonl`,
+  and large outputs in `tool-results/` next to them. The `cleanupPeriodDays`
+  setting in Claude Code controls how long they are kept. Logs of cloud
+  sessions are outside this tool's control.
 * **Cloud agent sessions** (e.g. Claude Code on the web or mobile): the key is
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)
@@ -86,8 +103,11 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   prefer a **private** repository when you write from cloud sessions, and
   merge work branches without opening descriptive PRs.
 * **Agent permissions**: `.claude/settings.json` pre-approves only diary
-  commands that read or add content. `attach`, `mv`, `rm`, `export`, `run`
-  and `rotate-key` still ask. `run` executes any command it is given, so
+  commands that read or add content. `attach`, `mv`, `rm`, `export`, `run`,
+  `config`, `settings-write` and `rotate-key` still ask. Writes to `.diary/`
+  (your instructions and settings) need `settings-write`, so an injected
+  instruction in a diary entry cannot quietly rewrite the instructions
+  future sessions load. `run` executes any command it is given, so
   pre-approving `./diary run:*` would pre-approve every command. `attach` refuses system locations (`/proc`, `/sys`,
   `/dev`, `/etc`, `/run`, also when reached through a symlink such as macOS
   `/private/etc`), hidden files and the key file unless `--any-path` is
@@ -141,18 +161,23 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   `--allow-code-changes`, so a compromised writer can't silently get code run
   on your computer.
 * `diary install-hooks` (also enabled automatically by the first
-  `diary sync`) adds a pre-commit hook for manual commits. It accepts only
+  `diary sync` or `diary context`) adds a pre-commit hook for manual commits. It accepts only
   well-formed blobs and exact marker files in the vault, and only known
   code-like project files outside it.
 * CI runs `diary check` on every push. That is a last line of defence: by
   then, the commit is already public.
 * `diary export` refuses to write decrypted files inside the project.
 * `diary run` decrypts only into a fresh mode-700 folder in the system temp
-  directory, refuses one inside the project, keeps the key out of the
+  directory (`/dev/shm` on Linux when `TMPDIR` is unset), refuses one inside the project, keeps the key out of the
   command's environment, and deletes the folder when the command ends (also
-  on errors, SIGINT and SIGTERM; not after SIGKILL or a power cut, and files
-  are unlinked, not shredded). While the command runs, its files are
-  readable to your user account like any other temp file.
+  on errors, SIGINT and SIGTERM). After SIGKILL or a power cut the decrypted
+  copy stays in the temp folder until the next `diary run` removes it (or the
+  OS clears the temp dir). Files are unlinked, not shredded. While the command runs, its files are
+  readable to your user account like any other temp file. Removing
+  `DIARY_KEY` from the child's environment is not a security boundary: a
+  command running as your user can read the key from a parent's
+  `/proc/<pid>/environ` (Linux) or from the key file. Only run commands you
+  trust.
 * `diary attach --move` deletes the plaintext original after encrypting it.
 * `diary sync` stages only `vault/` and commits with the content-free message
   "Update diary".

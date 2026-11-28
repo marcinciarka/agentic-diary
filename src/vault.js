@@ -9,9 +9,12 @@
 // Ids are random and unrelated to paths. Metadata blobs are padded to one
 // fixed size, so names, types and file-vs-folder are not visible. Every write
 // creates a new metadata blob AND a new content blob with fresh random ids and
-// deletes the old ones, so a blob never has an identity across commits and git
-// merges between devices are conflict-free. What remains visible: the number
-// of blobs, approximate content sizes, and which blobs a commit added/removed.
+// deletes the old ones in the same commit, so git merges between devices are
+// conflict-free. Commits therefore link the old and new blobs of an edited
+// file, and a rename or move rewrites only metadata blobs (one per item in a
+// moved folder), so renames, edits and folder sizes can be told apart. What
+// remains visible: the number of blobs, approximate content sizes, and which
+// blobs a commit added/removed.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +32,7 @@ export const CONFIG_PATH = '.diary/config.json';
 export const INSTRUCTIONS_PATH = '.diary/instructions.md';
 const ID_RE = /^[0-9a-f]{32}$/;
 const META_PAD = 2048; // every metadata blob has exactly this padded size
+export const DATA_PAD = 4096; // minimum padded size of data blobs; a Padmé size, so looksLikeBlob() holds
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** Reject decrypted metadata that does not have the expected shape. */
@@ -232,7 +236,7 @@ export class Vault {
 
   _writeData(data) {
     const id = randomId();
-    atomicWrite(path.join(this.dir, 'd'), this._dataFile(id), encryptBlob(this.key, 'data', id, data));
+    atomicWrite(path.join(this.dir, 'd'), this._dataFile(id), encryptBlob(this.key, 'data', id, data, { minPadded: DATA_PAD }));
     return id;
   }
 

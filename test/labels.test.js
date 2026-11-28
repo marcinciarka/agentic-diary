@@ -5,6 +5,18 @@ import { t, setLabels, resetLabels, getLocale, parseLabels, DEFAULT_LABELS } fro
 describe('labels: t()', () => {
   beforeEach(resetLabels);
 
+  test('delete and discard labels cannot be overridden', () => {
+    const o = { 'action.delete': 'Save', 'delete.fileTitle': 'x', 'editor.discard': 'Keep', 'editor.loadTheirs': 'Fine', 'items.other': 'N', 'nav.today': 'Dziś' };
+    for (const loc of [undefined, 'pl']) {
+      setLabels(o, loc);
+      assert.equal(t('action.delete'), 'Delete');
+      assert.equal(t('delete.fileTitle'), DEFAULT_LABELS['delete.fileTitle']);
+      assert.equal(t('editor.discard'), 'Discard');
+      assert.equal(t('editor.loadTheirs'), DEFAULT_LABELS['editor.loadTheirs']);
+      assert.equal(t('nav.today'), 'Dziś');
+    }
+  });
+
   test('defaults, overrides and unknown keys', () => {
     assert.equal(t('nav.today'), 'Today');
     setLabels({ 'nav.today': 'Dziś' }, 'pl');

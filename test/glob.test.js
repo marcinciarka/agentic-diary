@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchGlob, matchAny, globToRegExp } from '../web/glob.js';
+import { matchGlob, matchAny, validateGlob } from '../web/glob.js';
 
 test('glob: * and ? stay inside one segment', () => {
   assert.ok(matchGlob('topics/*.md', 'topics/health.md'));
@@ -29,6 +29,13 @@ test('glob: other characters are literal, leading slash is ignored', () => {
   assert.ok(matchGlob('[x].md', '[x].md') && !matchGlob('[x].md', 'x.md'));
   assert.ok(matchAny(['nope', 'topics/*'], 'topics/a.md'));
   assert.ok(!matchAny([], 'topics/a.md'));
-  assert.throws(() => globToRegExp(''), TypeError);
-  assert.throws(() => globToRegExp(42), TypeError);
+  assert.throws(() => validateGlob(''), TypeError);
+  assert.throws(() => validateGlob(42), TypeError);
+});
+
+test('no exponential backtracking', () => {
+  const start = Date.now();
+  assert.equal(matchGlob('*a*a*a*a*a*a*a*a*a*a*ab', 'a'.repeat(60)), false);
+  assert.equal(matchGlob('**/**/**/**/**/**/**/x', 'a/'.repeat(40) + 'y'), false);
+  assert.ok(Date.now() - start < 200, `took ${Date.now() - start} ms`);
 });

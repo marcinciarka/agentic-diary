@@ -20,5 +20,5 @@ jobs:
       - name: Tests
         run: node --test test/*.test.js
       - name: Vault contains only encrypted blobs
-        # Format-only check: the key is never needed (or wanted) in CI.
+        # Format-only check (the key is never needed in CI): vault blobs, plus any tracked file outside the vault that the plaintext guard would refuse.
         run: node bin/diary.js check

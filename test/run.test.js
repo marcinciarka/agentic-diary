@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { initVault, runCli, tmpDir, ROOT, CLI } from './helpers.js';
+import { cleanStaleRunDirs } from '../src/cli.js';
 
 const NODE = process.execPath;
 const run = (ctx, args, opts = {}) => runCli(args, { vault: ctx.dir, key: ctx.key, ...opts });
@@ -155,5 +156,48 @@ describe('diary run', () => {
       { vault: ctx.dir, env: { DIARY_KEY_FILE: kf } });
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stdout.trim(), '0');
+  });
+});
+
+describe('stale diary-run dirs', () => {
+  const deadPid = () => {
+    for (let pid = 4000000; ; pid--) {
+      try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') return pid; }
+    }
+  };
+
+  test('removes dead-PID and old untagged dirs; keeps live, fresh, files and other names', () => {
+    const root = tmpDir();
+    const mk = (n) => fs.mkdirSync(path.join(root, n));
+    const dead = `diary-run-${deadPid()}-abc`;
+    const live = `diary-run-${process.pid}-abc`;
+    mk(dead); mk(live); mk('diary-run-old123'); mk('diary-run-new123'); mk('other-1');
+    fs.writeFileSync(path.join(root, 'diary-run-1-x'), '');
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    fs.utimesSync(path.join(root, 'diary-run-old123'), old, old);
+    const removed = cleanStaleRunDirs(root).map((p) => path.basename(p)).sort();
+    assert.deepEqual(removed, [dead, 'diary-run-old123'].sort());
+    assert.deepEqual(fs.readdirSync(root).sort(), [live, 'diary-run-1-x', 'diary-run-new123', 'other-1'].sort());
+  });
+
+  test('a symlink with a stale-looking name is not followed', () => {
+    const root = tmpDir();
+    const target = tmpDir();
+    fs.writeFileSync(path.join(target, 'keep.txt'), 'x');
+    fs.symlinkSync(target, path.join(root, `diary-run-${deadPid()}-x`));
+    assert.deepEqual(cleanStaleRunDirs(root), []);
+    assert.ok(fs.existsSync(path.join(target, 'keep.txt')));
+  });
+
+  test('diary run uses TMPDIR, tags the dir with its PID and leaves nothing behind', () => {
+    const ctx = setup();
+    const root = tmpDir();
+    const stale = path.join(root, `diary-run-${deadPid()}-abc`);
+    fs.mkdirSync(stale);
+    const r = run(ctx, ['run', '--in', 'memes', '--', NODE, '-e', 'console.log(process.env.DIARY_RUN_DIR)'], { env: { TMPDIR: root } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(path.basename(r.stdout.trim()), /^diary-run-\d+-[A-Za-z0-9]+$/);
+    assert.ok(!fs.existsSync(stale), 'stale dir removed by the run');
+    assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('diary-run-')), []);
   });
 });

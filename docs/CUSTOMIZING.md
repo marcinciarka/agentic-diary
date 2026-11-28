@@ -36,10 +36,11 @@ adjust a few values.
 
 Plain CSS. The supported part is setting the variables below on `:root`.
 Read the current file first (`./diary cat .diary/theme.css`; it may not exist
-yet), then write the whole file back:
+yet), then write the whole file back. `settings-write` asks the owner to
+approve on purpose: plain `write` refuses `.diary/`.
 
 ```sh
-./diary write .diary/theme.css <<'DIARY_EOF_3c9e71a0'
+./diary settings-write .diary/theme.css <<'DIARY_EOF_3c9e71a0'
 :root {
   --accent: #2e6b4f;
   --radius: 12px;
@@ -112,7 +113,7 @@ everything else keeps the default. All keys and their English defaults are in
 [`web/labels.js`](../web/labels.js).
 
 ```sh
-./diary write .diary/labels.json <<'DIARY_EOF_8a41d2c7'
+./diary settings-write .diary/labels.json <<'DIARY_EOF_8a41d2c7'
 {
   "nav.today": "Dziś",
   "recent.title": "Ostatnie wpisy",
@@ -134,3 +135,8 @@ DIARY_EOF_8a41d2c7
 - Unknown keys are ignored. If the file is not valid JSON, the app shows the
   default labels and one message saying what is wrong.
 - Error messages that come from the server stay in English.
+- Labels on buttons and dialogs that delete or discard your writing are fixed
+  and cannot be overridden: `action.delete`, `delete.*`, `editor.discard*`,
+  `editor.loadTheirs`, `editor.overwrite`, `upload.replace`,
+  `lock.discardAndLock` and `leave.discard`. A changed labels file must not be
+  able to disguise them.

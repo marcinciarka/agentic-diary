@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Vault } from '../src/vault.js';
 import { generateKey, encryptBlob, decryptBlob, randomId } from '../src/crypto.js';
-import { childEnv, currentBranch, SyncError } from '../src/git.js';
+import { childEnv, currentBranch, syncDate, SyncError } from '../src/git.js';
 import { runCli, tmpDir, git, initGitRepo, ROOT } from './helpers.js';
 
 const GITENV = {
@@ -177,6 +177,26 @@ describe('sync: staged-content guard', () => {
   });
 });
 
+/** Midnight UTC of the day `since` (ms) fell in, and of the next day: the run may cross midnight. */
+const utcMidnights = (since) => [0, 1].map((d) => new Date(Math.floor(since / 864e5) * 864e5 + d * 864e5).toISOString());
+
+describe('sync: commit dates', () => {
+
+  test('syncDate is midnight UTC of the UTC day', () => {
+    assert.equal(syncDate(new Date('2026-11-28T23:59:59+01:00')), '2026-11-28T00:00:00Z');
+  });
+
+  test('commits and rebased commits carry midnight UTC only', () => {
+    const c = localRepo();
+    const before = Date.now();
+    c.vault.writeFile('a.md', buf('a'));
+    assert.equal(sync(c, ['--no-push']).code, 0);
+    const [au, co] = git(c.repo, ['log', '-1', '--format=%aI %cI']).stdout.trim().split(' ');
+    assert.ok(utcMidnights(before).includes(new Date(au).toISOString()));
+    assert.equal(new Date(co).toISOString(), new Date(au).toISOString());
+  });
+});
+
 describe('sync: two devices and a shared origin', () => {
   function setup() {
     const base = tmpDir();
@@ -200,6 +220,22 @@ describe('sync: two devices and a shared origin', () => {
     const b = mk(clone('B'));
     return { base, bare, key, a, b };
   }
+
+  test('a rebase onto the remote rewrites committer dates to midnight UTC', () => {
+    const { a, b } = setup();
+    const before = Date.now();
+    b.vault.writeFile('from-b.md', buf('B'));
+    assert.equal(sync(b).code, 0);
+    a.vault.writeFile('from-a.md', buf('A'));
+    const real = { ...GITENV, GIT_AUTHOR_DATE: '2020-01-01T12:34:56Z', GIT_COMMITTER_DATE: '2020-01-01T12:34:56Z' };
+    assert.equal(git(a.repo, ['add', 'vault'], { env: real }).code, 0);
+    assert.equal(git(a.repo, ['commit', '-q', '-m', 'x'], { env: real }).code, 0);
+    const r = sync(a);
+    assert.equal(r.code, 0, r.stderr);
+    const iso = (f) => new Date(git(a.repo, ['log', '-1', `--format=${f}`]).stdout.trim()).toISOString();
+    assert.ok(utcMidnights(before).includes(iso('%cI')));
+    assert.equal(iso('%aI'), '2020-01-01T12:34:56.000Z', 'author date kept');
+  });
 
   test('first push sets the upstream; changes flow both ways; no code changes involved', () => {
     const { a, b, bare } = setup();

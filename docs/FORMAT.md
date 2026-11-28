@@ -49,7 +49,9 @@ offset  length  field
 * Plaintext before encryption: `u32be(len) || payload || zero padding`, where
   the total size is `padme(len + 4)` (minimum 256 bytes; **metadata blobs are
   always padded to at least 2048 bytes**, so with paths limited to 1024 UTF-8
-  bytes every metadata blob has the same size):
+  bytes every metadata blob has the same size; **data blobs are padded to at
+  least 4096 bytes**, so small files look alike; older data blobs may be as
+  small as 256 bytes):
 
   ```
   padme(L): if L <= 256 return 256
@@ -86,9 +88,11 @@ UTF-8 JSON:
 
 ## Data payload (`d/<id>`)
 
-The raw file bytes. Each write creates a new data blob AND a new metadata
-blob, both with fresh ids, then deletes the previous ones, so no blob keeps an
-identity across commits.
+The raw file bytes. Each content write creates a new data blob AND a new metadata
+blob, both with fresh ids, then deletes the previous ones in the same commit.
+A commit that removes one blob and adds another of similar size links them, so
+edits are visible. A rename or move rewrites only metadata blobs (one per item
+in a moved folder), so renames, edits and folder sizes are distinguishable.
 
 ## Concurrent edits
 

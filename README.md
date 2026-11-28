@@ -61,7 +61,8 @@ personal instructions. Reading it requires your key and a small local web app.
    ```
 
    Other agents see that variable only after you restart the editor. You can
-   also set the key itself with `export DIARY_KEY='adk1-…'`.
+   also set the key itself with `export DIARY_KEY='adk1-…'`, but typed in a
+   terminal that line lands in your shell history.
 
 4. **Set your time zone**, so "today" is your today even when an agent runs
    in UTC:
@@ -108,7 +109,8 @@ first. That loads your **encrypted personal
 instructions** (`.diary/instructions.md`), your settings and recent entries,
 so it knows your style, the people in your life and where things go. Edit those
 instructions in the web app, or with
-`./diary write .diary/instructions.md`. When the agent is done it runs
+`./diary settings-write .diary/instructions.md` (the agent's tool asks you for
+approval before it runs). When the agent is done it runs
 `./diary sync`.
 
 ### Using the diary as the agent's long-term memory
@@ -125,7 +127,7 @@ Patterns use `*` (within a folder), `**` (any folders) and `?`. Recent
 entries are the journal of the last `recentDays` days, picked by the date in
 `dailyPath`, followed by other text files changed in that period. Each file is
 printed once. If everything together exceeds `contextMaxBytes` (default
-200 KB), the oldest recent entries are skipped first and the output lists
+25 KB), the oldest recent entries are skipped first and the output lists
 them.
 
 ### On the go (Claude Code on the web or mobile)
@@ -209,7 +211,7 @@ command, run `npm link`.
 | `recentDays` | `7`                                         | how many days of journal (and other recent changes) `diary context` loads |
 | `contextPinned` | `[]`                                     | glob patterns of files `diary context` always prints in full, e.g. `["topics/*.md", "context.md"]` |
 | `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
-| `contextMaxBytes` | `200000`                               | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
+| `contextMaxBytes` | `25000`                                | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
 
 ## Charts and trackers

@@ -66,6 +66,7 @@ export function runCli(args, { vault, key, input, env = {}, cwd } = {}) {
   delete e.DIARY_KEY;
   delete e.DIARY_KEY_FILE;
   delete e.DIARY_VAULT;
+  delete e.CLAUDECODE; // ambient when Claude Code runs the tests; tests opt in via env
   if (vault) e.DIARY_VAULT = vault;
   if (key) e.DIARY_KEY = key;
   Object.assign(e, env);

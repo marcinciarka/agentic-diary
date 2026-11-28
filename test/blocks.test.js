@@ -64,6 +64,13 @@ describe('blocks: finding and parsing', () => {
     }
   });
 
+  test('vault paths: the .diary settings folder is off limits', () => {
+    assert.throws(() => resolveVaultPath('notes/a.md', '../.diary/config.json'), /settings/);
+    assert.throws(() => resolveVaultPath('a.md', '/.diary/labels.json'), /settings/);
+    assert.throws(() => resolveVaultPath('a.md', '.diary/x.csv', 'images'), /settings/);
+    assert.equal(resolveVaultPath('a.md', 'data/x.csv'), 'data/x.csv');
+  });
+
   test('CSV: header row, quotes, escaped quotes, CRLF, BOM, newlines in quotes', () => {
     assert.deepEqual(parseCsv('﻿date,note\r\n2026-11-01,"a, ""b"""\r\n2026-11-02,"two\nlines"\n'), [
       { date: '2026-11-01', note: 'a, "b"' }, { date: '2026-11-02', note: 'two\nlines' },

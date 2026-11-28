@@ -392,6 +392,16 @@ describe('context: pinned, excluded, journal first, size guard', () => {
     assert.match(tiny.stdout, /Skipped 3 file\(s\)/);
   });
 
+  test('default context budget is small; contextMaxBytes raises it', () => {
+    const ctx = ctxWithUtc();
+    for (let i = 0; i < 40; i++) run(ctx, ['write', `notes/n${String(i).padStart(2, '0')}.md`, '--text', `n${i} ` + 'x'.repeat(1000)]);
+    const r = run(ctx, ['context', '--limit', '40']);
+    assert.ok(Buffer.byteLength(r.stdout) < 27000, `${Buffer.byteLength(r.stdout)} bytes`);
+    assert.match(r.stdout, /Skipped \d+ file\(s\) to stay under contextMaxBytes=25000/);
+    run(ctx, ['config', 'contextMaxBytes', '100000']);
+    assert.equal(blockPaths(run(ctx, ['context', '--limit', '40']).stdout).length, 40);
+  });
+
   test('config validates the context keys', () => {
     const ctx = initVault();
     assert.equal(run(ctx, ['config', 'contextPinned', 'topics/*.md']).code, 2, 'must be a JSON array');
@@ -903,6 +913,41 @@ describe('verify / check', () => {
   });
 });
 
+describe('check: tracked files outside the vault', () => {
+  test('rejects a tracked file the plaintext guard would refuse, and passes once removed', () => {
+    const repo = initGitRepo();
+    const dir = path.join(repo, 'vault');
+    Vault.init(dir, generateKey());
+    fs.mkdirSync(path.join(repo, 'docs'));
+    fs.writeFileSync(path.join(repo, 'docs', 'draft.txt'), 'my secret');
+    git(repo, ['add', '-f', 'docs/draft.txt']);
+    let r = runCli(['check'], { vault: dir });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /docs\/draft\.txt/);
+    git(repo, ['rm', '-f', '-q', '--cached', 'docs/draft.txt']);
+    r = runCli(['check'], { vault: dir });
+    assert.equal(r.code, 0, r.stderr);
+  });
+});
+
+describe('check: git errors', () => {
+  test('a broken git index fails the check instead of passing silently', () => {
+    const repo = initGitRepo();
+    const dir = path.join(repo, 'vault');
+    Vault.init(dir, generateKey());
+    fs.writeFileSync(path.join(repo, '.git', 'index'), 'garbage');
+    const r = runCli(['check'], { vault: dir });
+    assert.notEqual(r.code, 0);
+  });
+});
+
+describe('config dailyPath', () => {
+  test('rejects a path inside .diary/', () => {
+    const ctx = initVault();
+    assert.equal(run(ctx, ['config', 'dailyPath', '.diary/{YYYY}.md']).code, 2);
+  });
+});
+
 describe('rotate-key', () => {
   test('prints a new key; old key stops working; data survives', () => {
     const ctx = initVault();
@@ -1209,5 +1254,150 @@ describe('the key is never printed', () => {
       const data = fs.readFileSync(f, 'latin1');
       assert.ok(!/SECRET/.test(rel + data), rel);
     }
+  });
+});
+
+describe('writes to .diary/ need settings-write', () => {
+  test('write and append refuse .diary paths and leave the file alone', () => {
+    const ctx = initVault();
+    run(ctx, ['settings-write', '.diary/instructions.md', '--text', 'orig']);
+    for (const args of [
+      ['write', '.diary/instructions.md', '--text', 'x'],
+      ['append', '.diary/instructions.md', 'x'],
+      ['write', './.diary/instructions.md', '--text', 'x'],
+      ['write', '/.diary/instructions.md', '--text', 'x'],
+    ]) {
+      const r = run(ctx, args);
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.stderr, /settings-write/);
+    }
+    assert.equal(cat(ctx, '.diary/instructions.md').trim(), 'orig');
+  });
+
+  test('settings-write writes inside .diary only; config still works', () => {
+    const ctx = initVault();
+    assert.equal(run(ctx, ['settings-write', '.diary/theme.css', '--text', 'body{}']).code, 0);
+    assert.equal(run(ctx, ['cat', '--raw', '.diary/theme.css']).stdout.trim(), 'body{}');
+    assert.equal(run(ctx, ['settings-write', 'notes/a.md', '--text', 'x']).code, 2);
+    assert.equal(run(ctx, ['config', 'theme', 'default']).code, 0);
+  });
+});
+
+describe('context installs the pre-commit hook', () => {
+  // A fresh clone: the CLI's project root is the repo, hooks not yet configured.
+  function clone() {
+    const repo = initGitRepo();
+    for (const d of ['bin', 'src', 'web']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
+    fs.cpSync(path.join(ROOT, '.githooks'), path.join(repo, '.githooks'), { recursive: true });
+    return repo;
+  }
+  const hooksPath = (repo) => git(repo, ['config', '--get', 'core.hooksPath']).stdout.trim();
+  // The vault lives inside the repo, as in real use; context installs the hook in the repo holding the vault.
+  const vaultIn = (repo) => {
+    const dir = path.join(repo, 'vault');
+    return { dir, key: Vault.init(dir) };
+  };
+  const ctxIn = (repo) => {
+    const ctx = vaultIn(repo);
+    return spawnSync(process.execPath, [path.join(repo, 'bin', 'diary.js'), 'context', '--hook'], {
+      env: { ...process.env, DIARY_VAULT: ctx.dir, DIARY_KEY: ctx.key }, encoding: 'utf8',
+    });
+  };
+
+  test('context --hook sets core.hooksPath, keeps a custom value, stays quiet', () => {
+    const repo = clone();
+    const r = ctxIn(repo);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.equal(hooksPath(repo), '.githooks');
+    assert.doesNotMatch(r.stdout, /hooksPath|Installed/);
+    const other = clone();
+    git(other, ['config', 'core.hooksPath', 'custom']);
+    assert.equal(ctxIn(other).status, 0);
+    assert.equal(hooksPath(other), 'custom');
+  });
+
+  test('plain context installs it too; outside a git repo it still succeeds', () => {
+    const repo = clone();
+    const ctx = vaultIn(repo);
+    const r = spawnSync(process.execPath, [path.join(repo, 'bin', 'diary.js'), 'context'], {
+      env: { ...process.env, DIARY_VAULT: ctx.dir, DIARY_KEY: ctx.key }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(hooksPath(repo), '.githooks');
+    const plain = tmpDir();
+    for (const d of ['bin', 'src', 'web', '.githooks']) fs.cpSync(path.join(ROOT, d), path.join(plain, d), { recursive: true });
+    const r2 = ctxIn(plain);
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.equal(r2.stderr, '');
+  });
+});
+
+describe('cat paging under Claude Code', () => {
+  const cc = { env: { CLAUDECODE: '1' } };
+  const put = (ctx, p, text) => assert.equal(run(ctx, ['write', p], { input: text }).code, 0);
+  const big = Array.from({ length: 6000 }, (_, i) => `line ${String(i).padStart(4, '0')}\n`).join('');
+
+  test('pages a 60 KB file and the pages add up to the file', () => {
+    const ctx = initVault();
+    put(ctx, 'big.md', big);
+    let off = 0, all = '';
+    for (let i = 0; i < 10; i++) {
+      const r = run(ctx, ['cat', 'big.md', '--offset', String(off)], cc);
+      assert.ok(Buffer.byteLength(r.stdout) <= 25_200);
+      const m = r.stdout.match(/\[truncated: bytes (\d+)-(\d+) of 60000; continue with --offset (\d+)\]\n$/);
+      all += m ? Buffer.from(r.stdout).subarray(0, Number(m[2]) - off).toString() : r.stdout;
+      if (!m) break;
+      assert.equal(Number(m[1]), off);
+      off = Number(m[3]);
+    }
+    assert.equal(all, big);
+  });
+
+  test('never cuts inside a multi-byte character', () => {
+    const ctx = initVault();
+    const text = 'ż'.repeat(20000);
+    put(ctx, 'z.md', text);
+    const r = run(ctx, ['cat', 'z.md'], cc);
+    assert.ok(!r.stdout.includes('\ufffd'));
+    assert.match(r.stdout, /\[truncated: bytes 0-(\d+) of 40000; continue with --offset \1\]\n$/);
+  });
+
+  test('--raw, --max-bytes 0 and no CLAUDECODE print everything', () => {
+    const ctx = initVault();
+    put(ctx, 'big.md', big);
+    assert.equal(run(ctx, ['cat', 'big.md', '--raw'], cc).stdout, big);
+    assert.equal(run(ctx, ['cat', 'big.md', '--max-bytes', '0'], cc).stdout, big);
+    assert.equal(run(ctx, ['cat', 'big.md']).stdout, big);
+  });
+
+  test('--max-bytes 1 on a multi-byte character moves on instead of repeating the offset', () => {
+    const ctx = initVault();
+    put(ctx, 'z.md', 'żż');
+    const r = run(ctx, ['cat', 'z.md', '--max-bytes', '1']);
+    assert.match(r.stdout, /^ż\n\[truncated: bytes 0-2 of 4; continue with --offset 2\]\n$/);
+  });
+
+  test('write, settings-write and append refuse paged cat output', () => {
+    const ctx = initVault();
+    put(ctx, 'big.md', big);
+    const paged = run(ctx, ['cat', 'big.md'], cc).stdout;
+    for (const args of [['write', 'n.md'], ['append', 'n.md'], ['settings-write', '.diary/theme.css']]) {
+      const r = run(ctx, args, { input: paged });
+      assert.equal(r.code, 2, args[0]);
+      assert.match(r.stderr, /cat --raw/);
+    }
+    assert.equal(run(ctx, ['write', 'n.md', '--text', paged]).code, 2);
+    assert.equal(ctx.vault.stat('n.md'), null);
+  });
+
+  test('help says the cat cap is per file', () => {
+    assert.match(runCli(['help']).stdout, /per file/);
+  });
+
+  test('rejects a bad --offset', () => {
+    const ctx = initVault();
+    put(ctx, 'a.md', 'x');
+    assert.notEqual(run(ctx, ['cat', 'a.md', '--offset', '-1']).code, 0);
   });
 });

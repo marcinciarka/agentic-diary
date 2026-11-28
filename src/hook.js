@@ -11,13 +11,27 @@ import { fileURLToPath } from 'node:url';
 import { looksLikeBlob } from './crypto.js';
 
 const ID = /^[0-9a-f]{32}$/;
-const CODE_DIRS = /^(src|bin|test|web|docs|\.github|\.githooks|\.claude\/skills)\//;
-const CODE_EXT = /\.(js|mjs|cjs|json|md|css|html|svg|yml|yaml|txt)$/i;
+// One rule per directory: directory prefix -> allowed file names.
+const JS = /\.(js|mjs|cjs)$/i;
+const ALLOWED_DIRS = new Map([
+  ['src/', JS], ['bin/', JS], ['test/', JS],
+  ['web/', /\.(js|css|html|svg)$/i],
+  ['docs/', /\.md$/i],
+  ['.github/', /\.ya?ml$/i],
+  ['.claude/skills/', /\.md$/i],
+  ['.githooks/', /^[a-z-]+$/], // matched against the file name: hooks have no extension
+]);
 const ROOT_FILES = new Set([
   '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md', 'CLAUDE.md', 'AGENTS.md',
   'LICENSE', 'diary', '.claude/settings.json',
 ]);
-const EXTENSIONLESS_OK = /^\.githooks\/[a-z-]+$/;
+
+/** Whether a path outside the vault is a known project file (shared by the hook and `diary check`). */
+export function isAllowedProjectFile(f) {
+  if (ROOT_FILES.has(f)) return true;
+  const dir = [...ALLOWED_DIRS.keys()].find((d) => f.startsWith(d));
+  return !!dir && ALLOWED_DIRS.get(dir).test(dir === '.githooks/' ? f.slice(dir.length) : f);
+}
 
 function gitIn(root, args, encoding = 'utf8') {
   return execFileSync('git', args, { cwd: root, encoding, maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -69,8 +83,7 @@ export function checkStaged(root, { vaultPrefix = 'vault', expectedFixed = () =>
       problems.push(`${f}: submodules and symlinks are not allowed`);
       continue;
     }
-    if (ROOT_FILES.has(f)) continue;
-    if (CODE_DIRS.test(f) && (CODE_EXT.test(f) || EXTENSIONLESS_OK.test(f))) continue;
+    if (isAllowedProjectFile(f)) continue;
     problems.push(`${f}: not a known project file (could be unencrypted diary data)`);
   }
   return problems;

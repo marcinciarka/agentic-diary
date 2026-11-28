@@ -11,15 +11,16 @@ import { parseArgs } from 'node:util';
 import readline from 'node:readline/promises';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  Vault, VaultError, defaultVaultDir, projectRoot, checkVaultFormat, CONFIG_PATH, INSTRUCTIONS_PATH, FORMAT, VAULT_GITIGNORE,
+  Vault, VaultError, defaultVaultDir, projectRoot, checkVaultFormat, CONFIG_PATH, SETTINGS_DIR, INSTRUCTIONS_PATH, FORMAT, VAULT_GITIGNORE,
 } from './vault.js';
 import { generateKey, DiaryKeyError, parseKey, decryptBlob } from './crypto.js';
 import { normalizePath, PathError, basename, isWithin, dirname } from './paths.js';
 import { isText, mimeFor } from './mime.js';
 import { dayInfo } from './dates.js';
-import { globToRegExp, matchAny } from '../web/glob.js';
+import { validateGlob, matchAny } from '../web/glob.js';
 import { checkMarkdown } from '../web/blocks.js';
 import * as git from './git.js';
+import { isAllowedProjectFile } from './hook.js';
 
 const HELP = `diary — an encrypted, agent-friendly diary
 
@@ -33,7 +34,8 @@ Everyday
                               [--hook] for a session-start hook: short, never fails, "diary locked" without a key
   write <path> [--text T]     Create/replace a file with text (or stdin)  [--create-only]
   append <path> [text]        Append text (or stdin) to a file, creating it if needed
-  cat <path>...               Print decrypted text files
+  cat <path>... [--offset N] [--max-bytes N]
+                              Print decrypted text files (paged under Claude Code; cap is per file)
   attach <file>... <dest>     Encrypt local file(s) (e.g. photos) into a diary folder/path  [--move] [--any-path]
   ls [folder] [-r] [--json]   List a folder (-r recursive)
   tree [folder]               Show the folder tree
@@ -68,6 +70,8 @@ Setup & maintenance
                               new/changed files under --out (default: first --in) are encrypted back
   config [<key> <value>]      Show or change settings (e.g. config timezone Europe/Warsaw,
                               config contextPinned '["topics/*.md"]')
+  settings-write <path>       Write a file inside .diary/ (instructions, theme, labels); text on stdin
+                              or --text. Not pre-approved, so the owner confirms. write/append refuse .diary/
   install-hooks               Enable the pre-commit plaintext guard
 
 Environment
@@ -192,12 +196,20 @@ function readStdin() {
   }
 }
 
+/** `cat` pages under Claude Code; piping a page back into a write would silently truncate the file. */
+function refusePaged(text) {
+  if (/\[truncated: bytes \d+-\d+ of \d+; continue with --offset \d+\]\n?$/.test(text)) {
+    throw new UsageError('The content ends with a "[truncated: ...]" line from a paged "diary cat". Pipe "diary cat --raw" (or --max-bytes 0) instead.');
+  }
+}
+
 function textArg(positional, opts) {
   let t;
   if (opts.text !== undefined) t = opts.text;
   else if (positional.length) t = positional.join(' ');
   else t = readStdin()?.toString('utf8');
   if (!t || !t.trim()) throw new UsageError('No text given: pass it on stdin (quoted heredoc), as an argument, or with --text.');
+  refusePaged(t);
   return t;
 }
 
@@ -309,6 +321,40 @@ function decryptFiles(v, files, relOf, base) {
 
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
+// Only for the RAM-disk choice below.
+function isWritableDir(p) {
+  try {
+    fs.accessSync(p, fs.constants.W_OK);
+    return fs.statSync(p).isDirectory();
+  } catch { return false; }
+}
+
+/**
+ * Removes diary-run temp dirs left behind by a killed run (SIGKILL cannot be
+ * caught). Returns the removed paths. A run in another PID namespace sharing
+ * the same temp dir looks dead and would be removed.
+ */
+function cleanStaleRunDirs(tmpRoot) {
+  const removed = [];
+  let names = [];
+  try { names = fs.readdirSync(tmpRoot); } catch { return removed; }
+  for (const name of names) {
+    const m = /^diary-run-(?:(\d+)-)?[A-Za-z0-9]+$/.exec(name);
+    if (!m) continue;
+    const p = path.join(tmpRoot, name);
+    try {
+      const st = fs.lstatSync(p);
+      if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid())) continue;
+      if (m[1]) {
+        try { process.kill(Number(m[1]), 0); continue; } catch (e) { if (e.code !== 'ESRCH') continue; }
+      } else if (Date.now() - st.mtimeMs < 24 * 3600 * 1000) continue; // old name format has no PID
+      fs.rmSync(p, { recursive: true, force: true });
+      removed.push(p);
+    } catch { /* ignore */ }
+  }
+  return removed;
+}
+
 /**
  * `diary run`: decrypt --in folders into a private temp dir outside the
  * project, run the command there, encrypt new/changed files under --out back
@@ -336,11 +382,13 @@ async function runCommand(opts, command) {
       : inputs[0].kind === 'file' ? dirname(inputs[0].path) : inputs[0].path;
     if (entries.some((e) => e.path === outFolder && e.kind === 'file')) throw new UsageError(`--out ${outFolder} is a file, not a folder.`);
 
-    const tmpRoot = os.tmpdir();
+    // RAM disk on Linux keeps the plaintext off disk (not exercised on macOS)
+    const tmpRoot = process.platform === 'linux' && !process.env.TMPDIR && isWritableDir('/dev/shm') ? '/dev/shm' : os.tmpdir();
     if (insideProject(tmpRoot, opts.vault || defaultVaultDir())) {
       throw new UsageError(`Refusing to decrypt into ${tmpRoot}: the temp directory is inside the project. Set TMPDIR to a folder outside it.`);
     }
-    dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'diary-run-')));
+    cleanStaleRunDirs(tmpRoot);
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, `diary-run-${process.pid}-`)));
     fs.chmodSync(dir, 0o700);
     if (insideProject(dir, opts.vault || defaultVaultDir())) throw new UsageError(`Refusing to decrypt into ${dir}: it is inside the project.`);
 
@@ -423,14 +471,14 @@ async function runCommand(opts, command) {
 
 // ------------------------------------------------------------------ context
 
-const CONTEXT_DEFAULT_MAX_BYTES = 200_000;
+const CONTEXT_DEFAULT_MAX_BYTES = 25_000;
 
 /** Validated glob list from a config value; bad values are dropped (config may be hand-edited). */
 function patternList(value) {
   if (!Array.isArray(value)) return [];
   return value.filter((g) => {
     try {
-      globToRegExp(g);
+      validateGlob(g);
       return true;
     } catch {
       return false;
@@ -596,6 +644,27 @@ function contextForHook(opts) {
 
 // ------------------------------------------------------------------ commands
 
+function assertSettings(p, want) {
+  if (isWithin(normalizePath(p, { allowRoot: true }), SETTINGS_DIR) === want) return;
+  throw new UsageError(want
+    ? `${p} is not a settings file; settings-write only writes inside ${SETTINGS_DIR}/. Use "./diary write".`
+    : `${p} is a settings file. Use "./diary settings-write <path>" so the owner approves the change.`);
+}
+
+function writeFile(pos, opts) {
+  const v = openVault(opts);
+  let data;
+  if (opts.text !== undefined) data = Buffer.from(opts.text);
+  else {
+    data = readStdin();
+    if (!data || !data.length) throw new UsageError('No content: use --text or pipe content on stdin.');
+  }
+  refusePaged(data.subarray(-200).toString('utf8'));
+  const meta = v.writeFile(pos[0], data, { createOnly: !!opts['create-only'] });
+  out(`Wrote ${meta.path} (${fmtSize(meta.size)})`);
+  v.close();
+}
+
 const commands = {
   async init(pos, opts) {
     const dir = opts.vault || defaultVaultDir();
@@ -676,6 +745,10 @@ const commands = {
   },
 
   async context(pos, opts) {
+    // Fresh clones have no core.hooksPath; this runs at every session start, so it must stay silent and never fail.
+    try {
+      git.ensureHooksInstalled(git.repoRoot(path.resolve(opts.vault || defaultVaultDir())));
+    } catch { /* ignore */ }
     if (opts.hook) return contextForHook(opts);
     const v = openVault(opts);
     try {
@@ -708,23 +781,23 @@ const commands = {
 
   async write(pos, opts) {
     if (!pos.length) throw new UsageError('Usage: diary write <path> [--text T]  (or text on stdin)');
-    const v = openVault(opts);
-    const p = pos[0];
-    let data;
-    if (opts.text !== undefined) data = Buffer.from(opts.text);
-    else {
-      data = readStdin();
-      if (!data || !data.length) throw new UsageError('No content: use --text or pipe content on stdin.');
-    }
-    const meta = v.writeFile(p, data, { createOnly: !!opts['create-only'] });
-    out(`Wrote ${meta.path} (${fmtSize(meta.size)})`);
-    v.close();
+    assertSettings(pos[0], false);
+    await writeFile(pos, opts);
+  },
+
+  // Own command name (not "write-…"): .claude/settings.json pre-approves "./diary write" by prefix,
+  // and this one must stay un-approved so the owner confirms every change to .diary/.
+  async 'settings-write'(pos, opts) {
+    if (!pos.length) throw new UsageError('Usage: diary settings-write <.diary/path> [--text T]  (or text on stdin)');
+    assertSettings(pos[0], true);
+    await writeFile(pos, opts);
   },
 
   async append(pos, opts) {
     if (!pos.length) throw new UsageError('Usage: diary append <path> [text]  (or text on stdin)');
     const v = openVault(opts);
     const [p, ...rest] = pos;
+    assertSettings(p, false);
     const meta = v.appendText(p, textArg(rest, opts).trim());
     out(`Appended to ${meta.path}`);
     v.close();
@@ -732,16 +805,36 @@ const commands = {
 
   async cat(pos, opts) {
     if (!pos.length) throw new UsageError('Usage: diary cat <path>...');
+    const num = (name) => {
+      const n = opts[name] === undefined ? undefined : Number(opts[name]);
+      if (n !== undefined && !(Number.isInteger(n) && n >= 0)) throw new UsageError(`--${name} must be a whole number, 0 or more.`);
+      return n;
+    };
+    const offset = num('offset') ?? 0;
+    // Under Claude Code a big result is spilled into a file, so page it by default.
+    const limit = num('max-bytes') ?? (process.env.CLAUDECODE === '1' && !opts.raw ? 25_000 : 0);
     const v = openVault(opts);
     for (const p of pos) {
-      const { meta, data } = v.readFile(p);
+      const { meta, data: full } = v.readFile(p);
       if (!isText(meta.mime) && !opts.raw) {
         out(`[${meta.path}: ${meta.mime}, ${fmtSize(meta.size)} — binary; use "diary export" to decrypt to a file]`);
         continue;
       }
       if (pos.length > 1) out(`----- ${meta.path} -----`);
+      let end = full.length;
+      if (limit && offset + limit < end) {
+        end = offset + limit;
+        while (end > offset && (full[end] & 0xc0) === 0x80) end--; // never cut inside a UTF-8 character
+        if (end === offset) { // the character is longer than the page: print it whole so the next offset moves on
+          end++;
+          while (end < full.length && (full[end] & 0xc0) === 0x80) end++;
+        }
+      }
+      const data = full.subarray(offset, end);
       process.stdout.write(data);
-      if (pos.length > 1 && !data.toString('utf8').endsWith('\n')) out();
+      const endsNl = data.length && data[data.length - 1] === 0x0a;
+      if (end < full.length) out(`${endsNl ? '' : '\n'}[truncated: bytes ${offset}-${end} of ${full.length}; continue with --offset ${end}]`);
+      else if (pos.length > 1 && !endsNl) out();
     }
     v.close();
   },
@@ -957,8 +1050,23 @@ const commands = {
   },
 
   async check(pos, opts) {
-    const res = checkVaultFormat(opts.vault || defaultVaultDir());
+    const vaultDir = opts.vault || defaultVaultDir();
+    const res = checkVaultFormat(vaultDir);
     for (const p of res.problems) err(`problem: ${p}`);
+    let root;
+    try {
+      root = git.repoRoot(vaultDir);
+    } catch { /* not in a git work tree: nothing more to check */ }
+    if (root) {
+      const rel = path.relative(root, fs.realpathSync(vaultDir)).split(path.sep).join('/');
+      const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30, env: git.childEnv() }).split('\0');
+      for (const f of files) {
+        if (f && !(rel && f.startsWith(rel + '/')) && !isAllowedProjectFile(f)) {
+          res.problems.push(f);
+          err(`problem: ${f}: not a known project file (could be unencrypted diary data)`);
+        }
+      }
+    }
     out(`${res.files} blob(s) checked, ${res.problems.length} problem(s).`);
     if (res.problems.length) process.exitCode = 1;
   },
@@ -1047,6 +1155,9 @@ const commands = {
     if ((k === 'contextMaxBytes' || k === 'recentDays') && !(Number.isInteger(val) && val >= (k === 'recentDays' ? 0 : 1))) {
       throw new UsageError(`${k} must be a whole number${k === 'recentDays' ? '' : ' greater than 0'}.`);
     }
+    if (k === 'dailyPath' && (typeof val !== 'string' || /^\.diary(\/|$)/.test(val.replace(/^\.?\/+/, '')))) {
+      throw new UsageError(`dailyPath must be a path outside ${SETTINGS_DIR}/.`);
+    }
     if (k === 'theme') {
       // Built-in themes are web/theme-<name>.css; owners customise further in .diary/theme.css.
       const names = ['default', ...fs.readdirSync(path.join(projectRoot(), 'web'))
@@ -1092,6 +1203,8 @@ const OPTIONS = {
   days: { type: 'string' },
   limit: { type: 'string' },
   'max-chars': { type: 'string' },
+  'max-bytes': { type: 'string' },
+  offset: { type: 'string' },
   date: { type: 'string' },
   port: { type: 'string', short: 'p' },
   host: { type: 'string' },
@@ -1151,4 +1264,4 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-export { mimeFor, CONFIG_PATH, INSTRUCTIONS_PATH };
+export { mimeFor, CONFIG_PATH, INSTRUCTIONS_PATH, cleanStaleRunDirs };

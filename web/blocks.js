@@ -127,6 +127,7 @@ export function resolveVaultPath(filePath, ref, what = 'source') {
   if (/^[a-z][a-z0-9+.-]*:/i.test(ref) || /[?#\\]/.test(ref)) fail(`${what} "${ref}" must be a path inside the diary`);
   const r = resolveRef(dirname(filePath), ref);
   if (!r || !r.path) fail(`${what} "${ref}" leaves the diary`);
+  if (r.path === '.diary' || r.path.startsWith('.diary/')) fail(`${what} "${ref}" points into the .diary settings folder`);
   return r.path;
 }
 

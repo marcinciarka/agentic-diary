@@ -202,6 +202,10 @@ let overrides = {};
 let locale = FALLBACK_LOCALE;
 let plurals = new Intl.PluralRules(FALLBACK_LOCALE);
 
+// Buttons and titles that confirm deleting or discarding writing. Overrides
+// are ignored so a tampered labels.json cannot disguise them (docs/CUSTOMIZING.md).
+export const PROTECTED_LABELS = /^(action\.delete|delete\..+|editor\.discard.*|editor\.loadTheirs|editor\.overwrite|upload\.replace|lock\.discardAndLock|leave\.discard)$/;
+
 /** True for a default key, or `<base>.<plural category>` of a plural default. */
 function isKnownKey(key) {
   if (Object.hasOwn(DEFAULT_LABELS, key)) return true;
@@ -212,7 +216,7 @@ function isKnownKey(key) {
 export function setLabels(next, nextLocale) {
   overrides = {};
   for (const [k, v] of Object.entries(next || {})) {
-    if (typeof v === 'string' && isKnownKey(k)) overrides[k] = v;
+    if (typeof v === 'string' && isKnownKey(k) && !PROTECTED_LABELS.test(k)) overrides[k] = v;
   }
   try {
     locale = Intl.getCanonicalLocales(nextLocale)[0] || FALLBACK_LOCALE;
