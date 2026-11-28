@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: 22
       - name: Tests
-        run: node --test test/
+        run: node --test test/*.test.js
       - name: Vault contains only encrypted blobs
         # Format-only check: the key is never needed (or wanted) in CI.
         run: node bin/diary.js check

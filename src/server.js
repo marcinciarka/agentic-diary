@@ -52,10 +52,11 @@ const STATIC_TYPES = {
 };
 
 class HttpError extends Error {
-  constructor(status, message, extra = {}) {
+  constructor(status, message, extra = {}, closeConnection = false) {
     super(message);
     this.status = status;
     this.extra = extra;
+    this.closeConnection = closeConnection;
   }
 }
 
@@ -91,11 +92,23 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
+    const declared = Number(req.headers['content-length']);
+    if (declared > limit) {
+      req.pause();
+      reject(new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`, {}, true));
+      return;
+    }
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) {
-        reject(new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`));
-        req.destroy();
+        if (!tooLarge) {
+          tooLarge = true;
+          chunks.length = 0;
+          // Stop reading; the socket is closed once the 413 response is sent.
+          req.pause();
+          reject(new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`, {}, true));
+        }
         return;
       }
       chunks.push(c);
@@ -366,6 +379,10 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
         log(`[diary] error: ${e.stack || e}`);
       }
       if (res.headersSent) return res.destroy();
+      if (e instanceof HttpError && e.closeConnection) {
+        res.on('finish', () => req.destroy());
+        return sendJson(res, status, { error: message, ...extra }, { Connection: 'close' });
+      }
       sendJson(res, status, { error: message, ...extra });
     });
   });

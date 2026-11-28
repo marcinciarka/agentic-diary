@@ -270,7 +270,7 @@ const commands = {
     if (opts.text !== undefined) data = Buffer.from(opts.text);
     else {
       data = readStdin();
-      if (!data) throw new UsageError('No content: use --text or pipe content on stdin.');
+      if (!data || !data.length) throw new UsageError('No content: use --text or pipe content on stdin.');
     }
     const meta = v.writeFile(p, data, { createOnly: !!opts['create-only'] });
     out(`Wrote ${meta.path} (${fmtSize(meta.size)})`);

@@ -33,8 +33,8 @@ const VAULT_GITIGNORE = `*
 !keycheck
 !m/
 !d/
-!m/[0-9a-f]*
-!d/[0-9a-f]*
+!m/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
+!d/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
 !m/.gitkeep
 !d/.gitkeep
 .tmp-*
@@ -453,13 +453,12 @@ export class Vault {
     // Folder: every descendant moves. Destination must not already exist.
     if (entries.some((e) => isWithin(e.path, dst))) throw new VaultError(`Destination exists: ${dst}`, 'exists');
     this._assertCanPlaceFile(dst + '/x');
-    this._ensureFolders(dst + '/x');
+    const srcHasFolderMeta = metas.some((m) => m.path === src && m.kind === 'folder');
+    // Ancestors of dst only: dst itself comes from the moved folder entry.
+    if (srcHasFolderMeta) this._ensureFolders(dst);
+    else this._ensureFolders(dst + '/x');
     for (const m of metas) {
       if (isWithin(m.path, src)) this._rewritePath(m, dst + m.path.slice(src.length));
-    }
-    if (!metas.some((m) => m.path === dst)) {
-      const t = nowIso();
-      this._writeMeta(randomId(), { v: 1, kind: 'folder', path: dst, created: t, updated: t });
     }
   }
 
