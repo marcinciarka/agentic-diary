@@ -43,7 +43,7 @@ export function parseKey(str) {
   }
   const body = s.slice(KEY_PREFIX.length);
   if (!/^[A-Za-z0-9_-]{43}$/.test(body)) {
-    throw new DiaryKeyError('Invalid diary key: wrong length or characters.');
+    throw new DiaryKeyError('Invalid diary key: wrong length or characters (is it truncated, or does it contain extra characters?).');
   }
   const key = Buffer.from(body, 'base64url');
   if (key.length !== 32 || key.toString('base64url') !== body) {

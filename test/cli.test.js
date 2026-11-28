@@ -124,7 +124,7 @@ describe('key / vault errors', () => {
     for (const args of [['ls'], ['today'], ['note', 'x'], ['cat', 'a.md'], ['verify'], ['context']]) {
       const r = runCli(args, { vault: ctx.dir });
       assert.equal(r.code, 1, args.join(' '));
-      assert.match(r.stderr, /DIARY_KEY is not set/);
+      assert.match(r.stderr, /No diary key: set DIARY_KEY .*DIARY_KEY_FILE/);
       assert.equal(r.stdout, '');
     }
   });
@@ -182,7 +182,7 @@ describe('key / vault errors', () => {
     const ok = run(ctx, ['status']);
     assert.equal(ok.code, 0);
     assert.match(ok.stdout, /Key:\s+OK/);
-    assert.match(ok.stdout, /Files:\s+2 in 1 folders/);
+    assert.match(ok.stdout, /Entries:\s+0 file\(s\) in 0 folder\(s\)/);
     const nokey = runCli(['status'], { vault: ctx.dir });
     assert.match(nokey.stdout, /Key:\s+not set/);
     const bad = runCli(['status'], { vault: ctx.dir, key: generateKey() });
@@ -457,7 +457,8 @@ describe('attach / import / export', () => {
     assert.equal(run(ctx, ['attach', a, 'pics/renamed.png', '--force']).code, 0);
     assert.equal(run(ctx, ['attach', a]).code, 2);
     const missing = run(ctx, ['attach', path.join(dir, 'none.png'), 'x']);
-    assert.equal(missing.code, 1);
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /No such local file/);
   });
 
   test('attach --move keeps the source when encryption fails', () => {

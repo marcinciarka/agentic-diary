@@ -41,7 +41,8 @@ personal instructions. Reading it requires your key and a small local web app.
    ```
 
    It prints a key like `adk1-Vb3…`. **Store it in your password manager now.**
-   Without it, nobody can read the diary, including you.
+   Without it, nobody can read the diary, including you. Then clear your
+   terminal scrollback, which still contains it.
 
 3. **Make the key available**, either in your shell profile:
 
@@ -63,7 +64,9 @@ personal instructions. Reading it requires your key and a small local web app.
    ./diary config timezone Europe/Warsaw
    ```
 
-5. **Turn on the plaintext guard and save:**
+5. **Turn on the plaintext guard and save.** First check that
+   `git remote -v` points at **your own** repository. A fresh clone of the
+   template may still point at the project you copied.
 
    ```sh
    ./diary install-hooks
@@ -136,6 +139,7 @@ rather than exposing the server.
 
 ```text
 diary note [text]                 append a timestamped note to today's entry (or stdin)
+                                  [--date YYYY-MM-DD|yesterday] [--no-time]
 diary today                       show today's entry
 diary context [--days N]          personal instructions + settings + recent entries (for agents)
 diary write <path> [--text T]     create/replace a file from --text or stdin   [--create-only]
@@ -145,7 +149,7 @@ diary attach <file>... <dest>     encrypt local files into the diary            
 diary ls [folder] [-r] [--json]   list
 diary tree [folder]               folder tree
 diary recent [--limit N]          recently changed files
-diary search <query> [--regex] [--in folder]
+diary search <text> [--regex] [--in folder]   case-insensitive phrase search
 diary mkdir | mv | rm [-r]        organise
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1

@@ -175,7 +175,7 @@ export class Vault {
       throw new VaultError(`Unsupported vault format ${JSON.stringify(format)}.`, 'format');
     }
     if (!keyString) {
-      throw new VaultError('DIARY_KEY is not set. Export your diary key first.', 'nokey');
+      throw new VaultError('No diary key: set DIARY_KEY to your key (adk1-…), or DIARY_KEY_FILE to the path of a file containing it.', 'nokey');
     }
     const key = parseKey(keyString);
     const v = new Vault(dir, key);

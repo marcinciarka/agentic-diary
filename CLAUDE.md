@@ -59,8 +59,9 @@ Write in the owner's voice, keep their words, do not invent details, and ask
 when something is ambiguous (which day, which folder). Confirm what you saved
 by path, without repeating private content needlessly.
 
-If `DIARY_KEY` is not set, stop and tell the user to provide it (environment
-variable `DIARY_KEY`, or `DIARY_KEY_FILE` pointing at a file with the key).
+If no key is set, stop and tell the user to set `DIARY_KEY` (or
+`DIARY_KEY_FILE`, the path of a file containing the key). Never ask them to
+paste the key into the chat.
 If there is no vault yet, the user has to run `./diary init` themselves and
 store the printed key safely.
 

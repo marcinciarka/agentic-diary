@@ -21,6 +21,7 @@ Usage: diary <command> [options]
 
 Everyday
   note [text]                 Append a timestamped note to today's entry (text or stdin)
+                              [--date YYYY-MM-DD|yesterday] other day (no time heading) [--no-time]
   today                       Print today's entry path and content
   context [--days N]          Print personal agent instructions, settings and recent entries
   write <path> [--text T]     Create/replace a file with text (or stdin)  [--create-only]
@@ -30,7 +31,7 @@ Everyday
   ls [folder] [-r] [--json]   List a folder (-r recursive)
   tree [folder]               Show the folder tree
   recent [--limit N]          Recently updated files
-  search <query> [--regex] [--in folder]
+  search <text> [--regex] [--in folder]   Case-insensitive phrase search (or a regex)
 
 Organising
   mkdir <folder>              Create a folder (parents too)
@@ -114,7 +115,12 @@ const FORBIDDEN_SOURCES = ['/proc', '/sys', '/dev', '/etc', '/root/.ssh'];
  * secrets such as /proc/self/environ, ~/.ssh keys or the diary key file.
  */
 function assertSafeSource(src, anyPath) {
-  const st = fs.lstatSync(src);
+  let st;
+  try {
+    st = fs.lstatSync(src);
+  } catch {
+    throw new UsageError(`No such local file: ${src}`);
+  }
   if (st.isSymbolicLink()) throw new UsageError(`Refusing to follow symlink ${src}.`);
   const real = fs.realpathSync(src);
   if (anyPath) return st;
@@ -124,7 +130,10 @@ function assertSafeSource(src, anyPath) {
     parts.some((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..') ||
     (keyFileCache && fs.existsSync(keyFileCache) && real === fs.realpathSync(keyFileCache));
   if (bad) {
-    throw new UsageError(`Refusing to read ${src}: system, hidden or key files are not attached by default (use --any-path if you really mean it).`);
+    throw new UsageError(
+      `Refusing to read ${src}: files in system or hidden locations (or the key file) are not attached by default.\n` +
+      'Copy the file to a normal location (e.g. /tmp/photo.jpg) and attach that copy, or ask the user. ' +
+      '(--any-path overrides this check; only the owner should use it.)');
   }
   return st;
 }
@@ -143,11 +152,23 @@ function readStdin() {
 }
 
 function textArg(positional, opts) {
-  if (opts.text !== undefined) return opts.text;
-  if (positional.length) return positional.join(' ');
-  const s = readStdin();
-  if (s && s.length) return s.toString('utf8');
-  throw new UsageError('No text given: pass it as an argument, with --text, or on stdin.');
+  let t;
+  if (opts.text !== undefined) t = opts.text;
+  else if (positional.length) t = positional.join(' ');
+  else t = readStdin()?.toString('utf8');
+  if (!t || !t.trim()) throw new UsageError('No text given: pass it on stdin (quoted heredoc), as an argument, or with --text.');
+  return t;
+}
+
+function fmtTime(iso, tz) {
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  } catch {
+    return String(iso).slice(0, 16).replace('T', ' ');
+  }
 }
 
 function fmtSize(n) {
@@ -250,7 +271,8 @@ const commands = {
           const v = Vault.open(dir, ks);
           const entries = v.list();
           out(`Key:      OK`);
-          out(`Files:    ${entries.filter((e) => e.kind === 'file').length} in ${entries.filter((e) => e.kind === 'folder').length} folders`);
+          const own = entries.filter((e) => !isWithin(e.path, '.diary'));
+          out(`Entries:  ${own.filter((e) => e.kind === 'file').length} file(s) in ${own.filter((e) => e.kind === 'folder').length} folder(s) (plus settings in .diary/)`);
           const cfg = v.config();
           out(`Today:    ${dayInfo(cfg).path} (${cfg.timezone})`);
           v.close();
@@ -380,6 +402,7 @@ const commands = {
       const data = fs.readFileSync(src);
       const meta = v.writeFile(target, data, { createOnly: !opts.force });
       out(`Encrypted ${src} → ${meta.path} (${fmtSize(meta.size)})`);
+      if (/^image\//.test(meta.mime)) out(`  Reference it from an entry in the same folder with: ![description](${basename(meta.path)})`);
       if (opts.move) {
         fs.rmSync(src);
         out(`Removed plaintext ${src}`);
@@ -395,8 +418,9 @@ const commands = {
     const v = openVault(opts);
     const folder = normalizePath(pos[0] || '', { allowRoot: true });
     const entries = v.list();
+    const tz = v.config().timezone;
     const st = v.stat(folder);
-    if (!st) throw new VaultError(`No such folder: ${folder}`, 'notfound');
+    if (!st) throw new VaultError(`No such folder: ${folder} (see "diary tree")`, 'notfound');
     let list = opts.recursive
       ? entries.filter((e) => e.path !== folder && isWithin(e.path, folder))
       : children(entries, folder);
@@ -406,7 +430,7 @@ const commands = {
     } else {
       for (const e of list) {
         const name = opts.recursive ? e.path : basename(e.path);
-        out(e.kind === 'folder' ? `${name}/` : `${name}  ${fmtSize(e.size)}  ${e.updated?.slice(0, 16).replace('T', ' ')}`);
+        out(e.kind === 'folder' ? `${name}/` : `${name}  ${fmtSize(e.size)}  ${fmtTime(e.updated, tz)}`);
       }
       if (!list.length) out('(empty)');
     }
@@ -428,7 +452,8 @@ const commands = {
       .filter((e) => e.kind === 'file' && !isWithin(e.path, '.diary'))
       .sort((a, b) => b.updated.localeCompare(a.updated))
       .slice(0, Number(opts.limit || 15));
-    for (const e of list) out(`${e.updated.slice(0, 16).replace('T', ' ')}  ${e.path}`);
+    const tz = v.config().timezone;
+    for (const e of list) out(`${fmtTime(e.updated, tz)}  ${e.path}`);
     if (!list.length) out('(no entries yet)');
     v.close();
   },
@@ -682,6 +707,11 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   try {
+    if (rest.includes('--help') || rest.includes('-h')) {
+      const lines = HELP.split('\n').filter((l) => new RegExp(`^  ${name.replace(/[^a-z-]/g, '')}\\b`).test(l));
+      out(lines.length ? lines.join('\n') : HELP);
+      return;
+    }
     const { values, positionals } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true });
     await cmd(positionals, values);
   } catch (e) {
