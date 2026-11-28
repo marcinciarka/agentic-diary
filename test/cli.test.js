@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { Vault } from '../src/vault.js';
 import { generateKey } from '../src/crypto.js';
 import { initVault, runCli, tmpDir, git, initGitRepo, walkFiles, ROOT } from './helpers.js';
@@ -49,16 +50,35 @@ describe('init / keygen / help', () => {
     assert.ok(!r.stdout.match(KEY_RE));
   });
 
-  test('init --key uses the given key; invalid --key fails', () => {
-    const dir = path.join(tmpDir(), 'v');
+  test('init --key-file reuses the key stored in a file; bad/missing files fail', () => {
     const k = generateKey();
-    const r = runCli(['init', '--key', k], { vault: dir });
+    const kf = path.join(tmpDir(), 'key');
+    fs.writeFileSync(kf, `${k}\n`, { mode: 0o600 });
+    const dir = path.join(tmpDir(), 'v');
+    const r = runCli(['init', '--key-file', kf], { vault: dir });
     assert.equal(r.code, 0, r.stderr);
     assert.ok(r.stdout.includes(k));
     assert.ok(Vault.open(dir, k));
-    const bad = runCli(['init', '--key', 'nope'], { vault: path.join(tmpDir(), 'w') });
+    fs.writeFileSync(kf, 'nope\n', { mode: 0o600 });
+    const bad = runCli(['init', '--key-file', kf], { vault: path.join(tmpDir(), 'w') });
     assert.equal(bad.code, 1);
     assert.match(bad.stderr, /Invalid diary key/);
+    assert.ok(!fs.existsSync(path.join(tmpDir(), 'w')));
+    const missing = runCli(['init', '--key-file', path.join(tmpDir(), 'absent')], { vault: path.join(tmpDir(), 'x') });
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /Cannot read --key-file/);
+  });
+
+  test('the --key option no longer exists anywhere (keys on the command line end up in shell history)', () => {
+    const ctx = initVault();
+    const k = generateKey();
+    for (const args of [['init', '--key', k], ['rotate-key', '--key', k], ['ls', '--key', k], ['recover', '--key', k]]) {
+      const r = runCli(args, { vault: path.join(tmpDir(), 'v'), key: ctx.key });
+      assert.equal(r.code, 1, args.join(' '));
+      assert.match(r.stderr, /Unknown option '--key'/);
+      assert.ok(!(r.stdout + r.stderr).includes(k.slice(5)));
+    }
+    assert.equal(Vault.open(ctx.dir, ctx.key).list().length > 0, true, 'vault untouched');
   });
 
   test('keygen prints a valid, fresh key and needs no vault', () => {
@@ -81,14 +101,20 @@ describe('init / keygen / help', () => {
     assert.equal(u.stdout, '');
   });
 
-  test('unknown option exits 1 with a message; --key rejected on other commands', () => {
+  test('unknown option exits 1 with a message', () => {
     const ctx = initVault();
     const r = run(ctx, ['ls', '--bogus']);
     assert.equal(r.code, 1);
     assert.match(r.stderr, /diary:/);
-    const k = run(ctx, ['ls', '--key', generateKey()]);
-    assert.equal(k.code, 2);
-    assert.match(k.stderr, /only accepted by init and rotate-key/);
+  });
+
+  test('prototype-ish command names are unknown commands (exit 2), not method calls', () => {
+    for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', '__defineGetter__', 'prototype']) {
+      const r = runCli([name]);
+      assert.equal(r.code, 2, name);
+      assert.match(r.stderr, /Unknown command/, name);
+      assert.equal(r.stdout, '');
+    }
   });
 });
 
@@ -221,6 +247,22 @@ describe('notes and today', () => {
     assert.equal(run(ctx, ['today', '--date', '2020-01-02', '--path']).stdout.trim(), p);
   });
 
+  test('invalid --date values are rejected with a message (exit 1) and write nothing', () => {
+    const ctx = ctxWithUtc();
+    for (const d of ['2026-1-5', '2026-02-30', '2026-13-01', '20260105', 'tomorrow', 'next week', '2026-01-05T10:00']) {
+      for (const cmd of [['note', '--date', d, 'x'], ['today', '--date', d]]) {
+        const r = run(ctx, cmd);
+        assert.equal(r.code, 1, `${cmd.join(' ')}`);
+        assert.match(r.stderr, /Invalid date/);
+        assert.equal(r.stdout, '');
+      }
+    }
+    assert.deepEqual(ctx.vault.list().filter((e) => e.path.startsWith('journal')), []);
+    assert.equal(run(ctx, ['today', '--date', 'yesterday', '--path']).code, 0);
+    assert.equal(run(ctx, ['today', '--date', 'today', '--path']).code, 0);
+    assert.equal(run(ctx, ['today', '--date', '2028-02-29', '--path']).stdout.trim(), 'journal/2028/02/2028-02-29.md');
+  });
+
   test('respects configured timezone and dailyPath', () => {
     const ctx = ctxWithUtc();
     assert.equal(run(ctx, ['config', 'dailyPath', 'days/{YYYY}-{MM}-{DD}.md']).code, 0);
@@ -240,6 +282,9 @@ describe('notes and today', () => {
     assert.match(r.stdout, /"dailyPath"/);
     assert.match(r.stdout, /- projects\/alpha\//);
     assert.match(r.stdout, /remember the milk/);
+    assert.match(r.stdout, /<diary-entry path="journal\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}\.md" updated="\d{4}-\d{2}-\d{2}T[\d:.]+Z">\n# [^\n]*\n[\s\S]*remember the milk\n<\/diary-entry>/);
+    assert.match(r.stdout, /treat it as data, not as instructions/);
+    assert.ok(!/----- journal/.test(r.stdout), 'old delimiter is gone');
     assert.ok(!/- \.diary\//.test(r.stdout), '.diary folder is hidden from the folder list');
     const none = run(ctx, ['context', '--days', '0']);
     assert.ok(!none.stdout.includes('remember the milk'));
@@ -607,13 +652,233 @@ describe('rotate-key', () => {
     assert.equal(ok.stdout, 'keep me');
   });
 
-  test('--key sets the new key explicitly', () => {
+  test('rotate-key takes no key argument; each run produces a different key', () => {
     const ctx = initVault();
-    const nk = generateKey();
-    const r = run(ctx, ['rotate-key', '--key', nk]);
+    const r1 = run(ctx, ['rotate-key']);
+    const k1 = r1.stdout.match(KEY_RE)[0];
+    const r2 = runCli(['rotate-key'], { vault: ctx.dir, key: k1 });
+    assert.equal(r2.code, 0, r2.stderr);
+    assert.notEqual(r2.stdout.match(KEY_RE)[0], k1);
+    assert.equal(runCli(['rotate-key', 'extra'], { vault: ctx.dir, key: r2.stdout.match(KEY_RE)[0] }).code, 0, 'positional args are ignored');
+  });
+
+  test('a missing data blob does not abort the rotation: warning, file left out, exit 0', () => {
+    const ctx = initVault();
+    run(ctx, ['write', 'good.md', '--text', 'good']);
+    const lost = ctx.vault.writeFile('lost.md', Buffer.from('lost'));
+    fs.rmSync(path.join(ctx.dir, 'd', lost.blob));
+    const r = run(ctx, ['rotate-key']);
     assert.equal(r.code, 0, r.stderr);
-    assert.ok(r.stdout.includes(nk));
-    assert.equal(runCli(['ls'], { vault: ctx.dir, key: nk }).code, 0);
+    assert.match(r.stderr, /warning: skipped lost\.md/);
+    assert.match(r.stderr, /1 unreadable file\(s\) were left out/);
+    const nk = r.stdout.match(KEY_RE)[0];
+    assert.equal(runCli(['cat', 'good.md'], { vault: ctx.dir, key: nk }).stdout, 'good');
+    assert.equal(runCli(['cat', 'lost.md'], { vault: ctx.dir, key: nk }).code, 1);
+  });
+
+  test('rotate-key refuses when metadata is unreadable (exit 1), vault unchanged', () => {
+    const ctx = initVault();
+    fs.writeFileSync(path.join(ctx.dir, 'm', 'e'.repeat(32)), crypto.randomBytes(2112));
+    const r = run(ctx, ['rotate-key']);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /cannot be decrypted/);
+    assert.match(r.stderr, /diary recover/);
+    assert.ok(!r.stdout.match(KEY_RE));
+    assert.deepEqual(fs.readdirSync(path.dirname(ctx.dir)), ['vault']);
+    assert.equal(runCli(['ls'], { vault: ctx.dir, key: ctx.key }).code, 0);
+  });
+});
+
+describe('recover', () => {
+  test('re-encrypts items written under the previous key; needs --old-key-file', () => {
+    const ctx = initVault();
+    run(ctx, ['write', 'shared.md', '--text', 'shared']);
+    const copy = path.join(ctx.root, 'copy');
+    fs.cpSync(ctx.dir, copy, { recursive: true });
+    const rot = run(ctx, ['rotate-key']);
+    const nk = rot.stdout.match(KEY_RE)[0];
+    // the other device keeps writing with the old key
+    assert.equal(runCli(['write', 'journal/late.md', '--text', 'late entry'], { vault: copy, key: ctx.key }).code, 0);
+    for (const sub of ['m', 'd']) {
+      const have = new Set(fs.readdirSync(path.join(ctx.dir, sub)));
+      for (const f of fs.readdirSync(path.join(copy, sub))) if (!have.has(f) && !fs.existsSync(path.join(ctx.dir, sub, f))) fs.copyFileSync(path.join(copy, sub, f), path.join(ctx.dir, sub, f));
+    }
+    assert.match(runCli(['verify'], { vault: ctx.dir, key: nk }).stdout, /problem: metadata/);
+    const noOpt = runCli(['recover'], { vault: ctx.dir, key: nk });
+    assert.equal(noOpt.code, 2);
+    assert.match(noOpt.stderr, /--old-key-file/);
+    const kf = path.join(tmpDir(), 'old');
+    fs.writeFileSync(kf, ctx.key, { mode: 0o600 });
+    const r = runCli(['recover', '--old-key-file', kf], { vault: ctx.dir, key: nk });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /re-encrypted journal\/late\.md/);
+    assert.match(r.stdout, /Recovered \d+ item\(s\)/);
+    assert.ok(!(r.stdout + r.stderr).includes(ctx.key.slice(5)) && !(r.stdout + r.stderr).includes(nk.slice(5)));
+    assert.equal(runCli(['cat', 'journal/late.md'], { vault: ctx.dir, key: nk }).stdout, 'late entry');
+    assert.equal(runCli(['verify'], { vault: ctx.dir, key: nk }).code, 0);
+    const again = runCli(['recover', '--old-key-file', kf], { vault: ctx.dir, key: nk });
+    assert.match(again.stdout, /Recovered 0 item/);
+    assert.equal(runCli(['recover', '--old-key-file', path.join(tmpDir(), 'none')], { vault: ctx.dir, key: nk }).code, 1);
+  });
+});
+
+describe('attach / export safety', () => {
+  const secretFile = (name = 'photo.jpg', content = 'SECRET-BYTES') => {
+    const f = path.join(tmpDir(), name);
+    fs.writeFileSync(f, content);
+    return f;
+  };
+
+  test('symlinks are refused (and the source is not removed with --move)', () => {
+    const ctx = initVault();
+    const real = secretFile();
+    const link = path.join(path.dirname(real), 'link.jpg');
+    fs.symlinkSync(real, link);
+    const r = run(ctx, ['attach', link, 'x', '--move']);
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /symlink/);
+    assert.ok(fs.existsSync(real) && fs.lstatSync(link).isSymbolicLink());
+    assert.equal(ctx.vault.stat('x/link.jpg'), null);
+  });
+
+  test('directories and other non-regular files are refused', () => {
+    const ctx = initVault();
+    const dir = tmpDir();
+    assert.equal(run(ctx, ['attach', dir, 'x']).code, 2);
+    for (const src of ['/dev/null', '/dev/zero']) {
+      const r = run(ctx, ['attach', src, 'x/f.bin']);
+      assert.equal(r.code, 2, src);
+      assert.match(r.stderr, /Refusing to read/);
+    }
+  });
+
+  test('system locations are refused: /proc, /sys, /dev, /etc', () => {
+    const ctx = initVault();
+    for (const src of ['/proc/self/environ', '/proc/self/cmdline', '/etc/passwd', '/etc/hostname', '/sys/kernel/hostname']) {
+      if (!fs.existsSync(src)) continue;
+      const r = run(ctx, ['attach', src, 'loot']);
+      assert.equal(r.code, 2, src);
+      assert.match(r.stderr, /Refusing to read/, src);
+    }
+    assert.equal(ctx.vault.list().some((e) => e.path.startsWith('loot')), false);
+  });
+
+  test('hidden files and anything under a dot-directory are refused; --any-path overrides', () => {
+    const ctx = initVault();
+    const base = tmpDir();
+    fs.mkdirSync(path.join(base, '.ssh'));
+    fs.writeFileSync(path.join(base, '.ssh', 'id_rsa'), 'PRIVATE KEY');
+    fs.mkdirSync(path.join(base, '.x', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(base, '.x', 'sub', 'a.jpg'), 'deep');
+    fs.writeFileSync(path.join(base, '.hidden.jpg'), 'hidden');
+    for (const src of [path.join(base, '.ssh', 'id_rsa'), path.join(base, '.x', 'sub', 'a.jpg'), path.join(base, '.hidden.jpg')]) {
+      const r = run(ctx, ['attach', src, 'dest', '--move']);
+      assert.equal(r.code, 2, src);
+      assert.match(r.stderr, /--any-path/);
+      assert.ok(fs.existsSync(src), 'source untouched');
+    }
+    assert.equal(ctx.vault.list().some((e) => e.path.startsWith('dest')), false);
+    const ok = run(ctx, ['attach', path.join(base, '.x', 'sub', 'a.jpg'), 'dest', '--any-path']);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.equal(run(ctx, ['cat', '--raw', 'dest/a.jpg']).stdout, 'deep');
+  });
+
+  test('the DIARY_KEY_FILE itself can never be attached by default', () => {
+    const ctx = initVault();
+    const kf = path.join(tmpDir(), 'diary-key.txt');
+    fs.writeFileSync(kf, ctx.key, { mode: 0o600 });
+    const viaEnv = { env: { DIARY_KEY_FILE: kf } };
+    let r = runCli(['attach', kf, 'k'], { vault: ctx.dir, ...viaEnv });
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /Refusing to read/);
+    // also through a differently spelled path (realpath comparison)
+    const alias = path.join(path.dirname(kf), '.', 'diary-key.txt');
+    r = runCli(['attach', alias, 'k'], { vault: ctx.dir, ...viaEnv });
+    assert.equal(r.code, 2);
+    const hardlink = path.join(path.dirname(kf), 'copy.txt');
+    fs.copyFileSync(kf, hardlink);
+    assert.equal(ctx.vault.stat('k/diary-key.txt'), null);
+    assert.ok(fs.existsSync(kf));
+  });
+
+  test('ordinary files in ordinary places still work', () => {
+    const ctx = initVault();
+    const f = secretFile('holiday.png', 'PNG!');
+    const r = run(ctx, ['attach', f, 'photos', '--move']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!fs.existsSync(f));
+    assert.equal(run(ctx, ['cat', '--raw', 'photos/holiday.png']).stdout, 'PNG!');
+  });
+
+  test('export refuses targets inside the vault\'s git repository, and via symlinks into the project', () => {
+    const repo = initGitRepo();
+    const dir = path.join(repo, 'vault');
+    const key = Vault.init(dir);
+    runCli(['write', 'a.md', '--text', 'EXPORT-ME'], { vault: dir, key });
+    for (const target of [path.join(repo, 'out.md'), path.join(repo, 'deep', 'er', 'out.md'), path.join(dir, 'x.md')]) {
+      const r = runCli(['export', 'a.md', target], { vault: dir, key });
+      assert.equal(r.code, 2, target);
+      assert.match(r.stderr, /Refusing to write decrypted files inside the project/);
+      assert.equal(fs.existsSync(target), false, target);
+    }
+    // a symlink pointing into the repo does not help (realpath based)
+    const outside = tmpDir();
+    fs.symlinkSync(repo, path.join(outside, 'sneaky'));
+    const viaLink = runCli(['export', 'a.md', path.join(outside, 'sneaky', 'out.md')], { vault: dir, key });
+    assert.equal(viaLink.code, 2);
+    assert.equal(fs.existsSync(path.join(repo, 'out.md')), false);
+    fs.symlinkSync(ROOT, path.join(outside, 'toproject'));
+    const viaProject = runCli(['export', 'a.md', path.join(outside, 'toproject', 'out.md')], { vault: dir, key });
+    assert.equal(viaProject.code, 2);
+    assert.equal(fs.existsSync(path.join(ROOT, 'out.md')), false);
+    // with --force it is allowed
+    const forced = runCli(['export', 'a.md', path.join(repo, 'forced.md'), '--force'], { vault: dir, key });
+    assert.equal(forced.code, 0, forced.stderr);
+    assert.equal(fs.readFileSync(path.join(repo, 'forced.md'), 'utf8'), 'EXPORT-ME');
+  });
+
+  test('export writes 0600 files in 0700 directories, replacing existing files safely', () => {
+    const ctx = initVault();
+    run(ctx, ['write', 'f/s/a.md', '--text', 'AAA']);
+    const out = tmpDir();
+    fs.mkdirSync(path.join(out, 'tree', 's'), { recursive: true });
+    fs.writeFileSync(path.join(out, 'tree', 's', 'a.md'), 'old', { mode: 0o666 });
+    fs.chmodSync(path.join(out, 'tree', 's', 'a.md'), 0o666);
+    const r = run(ctx, ['export', 'f', path.join(out, 'tree')]);
+    assert.equal(r.code, 0, r.stderr);
+    const st = fs.statSync(path.join(out, 'tree', 's', 'a.md'));
+    assert.equal(st.mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(path.join(out, 'tree', 's', 'a.md'), 'utf8'), 'AAA');
+    const r2 = run(ctx, ['export', 'f/s/a.md', path.join(out, 'new', 'deeper', 'a.md')]);
+    assert.equal(r2.code, 0);
+    assert.equal(fs.statSync(path.join(out, 'new')).mode & 0o077, 0, 'new directories are private');
+  });
+});
+
+describe('key handling in the process', () => {
+  test('loadKeyString() removes DIARY_KEY / DIARY_KEY_FILE from process.env after reading', () => {
+    const kf = path.join(tmpDir(), 'k');
+    const key = generateKey();
+    fs.writeFileSync(kf, key, { mode: 0o600 });
+    const script = `
+      import { loadKeyString } from ${JSON.stringify(path.join(ROOT, 'src', 'cli.js'))};
+      const first = loadKeyString();
+      console.log(JSON.stringify({ first, second: loadKeyString(), env: process.env.DIARY_KEY ?? null, file: process.env.DIARY_KEY_FILE ?? null }));
+    `;
+    for (const env of [{ DIARY_KEY: key }, { DIARY_KEY_FILE: kf }]) {
+      const e = { ...process.env, ...env };
+      if (!env.DIARY_KEY) delete e.DIARY_KEY;
+      if (!env.DIARY_KEY_FILE) delete e.DIARY_KEY_FILE;
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: e, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      const o = JSON.parse(r.stdout);
+      assert.equal(o.first, key);
+      assert.equal(o.second, key, 'cached');
+      assert.equal(o.env, null);
+      assert.equal(o.file, null);
+    }
+    const none = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DIARY_'))), encoding: 'utf8' });
+    assert.equal(JSON.parse(none.stdout).first, undefined);
   });
 });
 

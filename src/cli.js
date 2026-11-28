@@ -307,7 +307,7 @@ const commands = {
 
   async today(pos, opts) {
     const v = openVault(opts);
-    const info = dayInfo(v.config(), opts.date || new Date());
+    const info = dayInfo(v.config(), opts.date ?? new Date());
     if (opts.path) return out(info.path);
     const st = v.stat(info.path);
     out(`${info.path}${st ? '' : ' (not created yet)'}`);
@@ -318,7 +318,7 @@ const commands = {
   async note(pos, opts) {
     const v = openVault(opts);
     const text = textArg(pos, opts).trim();
-    const info = dayInfo(v.config(), opts.date || new Date());
+    const info = dayInfo(v.config(), opts.date ?? new Date());
     ensureDaily(v, info);
     const block = opts['no-time'] || !info.time ? text : `## ${info.time}\n\n${text}`;
     v.appendText(info.path, block);

@@ -48,6 +48,8 @@ describe('.gitignore allow-list', () => {
     touch('vault/d/notes.txt');
     // project files that should be tracked
     for (const f of ['src/a.js', 'bin/diary.js', 'test/a.test.js', 'web/app.js', 'docs/FORMAT.md', 'package.json', 'README.md', 'CLAUDE.md', 'AGENTS.md', 'LICENSE', 'diary', '.gitattributes', '.github/workflows/x.yml', '.githooks/pre-commit', '.claude/settings.json', 'SECURITY.md']) touch(f);
+    for (const f of ['.claude/settings.local.json', '.claude/notes.md', '.claude/projects/x.json', 'src/photo.jpg', 'docs/scan.pdf', 'web/pic.png', 'test/clip.mp4', 'src/x.heic', 'docs/a.docx', 'bin/archive.zip', '.env.local', 'journal/a.jpeg', 'vault/pic.jpg']) touch(f);
+    for (const f of ['.claude/skills/diary/SKILL.md', '.claude/settings.json']) touch(f);
     touch('node_modules/pkg/index.js');
     touch('server.log');
     touch('src/.DS_Store');
@@ -115,6 +117,24 @@ describe('.gitignore allow-list', () => {
       assert.equal(ignored(f), false, f);
     }
     assert.equal(status.get('src/a.js'), '??');
+  });
+
+  test('.claude is ignored except settings.json and skills/', () => {
+    for (const f of ['.claude/settings.local.json', '.claude/notes.md', '.claude/projects/x.json']) assert.equal(status.get(f), '!!', f);
+    for (const f of ['.claude/settings.json', '.claude/skills/diary/SKILL.md']) {
+      assert.equal(status.get(f), '??', f);
+      assert.equal(ignored(f), false, f);
+    }
+  });
+
+  test('media and documents are ignored everywhere, including inside code folders', () => {
+    for (const f of ['src/photo.jpg', 'docs/scan.pdf', 'web/pic.png', 'test/clip.mp4', 'src/x.heic', 'docs/a.docx', 'bin/archive.zip', '.env.local', 'journal/a.jpeg', 'vault/pic.jpg']) {
+      assert.equal(status.get(f), '!!', `${f}: ${status.get(f)}`);
+    }
+    for (const f of ['x.jpg', 'a/b/c.png', 'docs/a.pdf', 'x.mp3', 'x.m4a', 'x.ogg', 'x.wav', 'x.mov', 'x.gif', 'x.webp', 'x.avif', 'x.bmp', 'x.tif', 'x.tiff', 'x.heif', 'x.doc', '.env', '.env.production']) {
+      assert.equal(ignored(f), true, f);
+    }
+    for (const f of ['src/ok.js', 'docs/ok.md', 'web/icon.svg', 'web/x.css']) assert.equal(ignored(f), false, f);
   });
 
   test('node_modules, logs and .DS_Store are ignored', () => {

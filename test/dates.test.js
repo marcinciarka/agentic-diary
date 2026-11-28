@@ -93,8 +93,30 @@ describe('dayInfo', () => {
     assert.match(d.time, /^\d{2}:\d{2}$/);
   });
 
-  test('impossible dates are rejected', () => {
-    assert.throws(() => dayInfo(cfg(), '2026-13-45'), /Invalid date/);
+  test('impossible dates are rejected with RangeError', () => {
+    for (const d of ['2026-13-45', '2026-02-30', '2027-02-29', '2026-00-10', '2026-04-31', '2026-01-00', '0000-00-00', '2026-11-31']) {
+      assert.throws(() => dayInfo(cfg(), d), RangeError, d);
+      assert.throws(() => dayInfo(cfg(), d), /Invalid date/, d);
+    }
+  });
+
+  test('strings other than YYYY-MM-DD / today / yesterday are rejected with RangeError', () => {
+    for (const d of ['2026-1-5', '2026-01-5', '26-01-05', '20260105', '2026/01/05', '05-01-2026', 'tomorrow', 'Today', 'YESTERDAY', ' today', 'today ', '',
+      'now', 'next friday', '2026-01-05T10:00:00Z', '2026-01-05 ', '+002026-01-05', 'NaN', 'constructor']) {
+      assert.throws(() => dayInfo(cfg(), d), RangeError, JSON.stringify(d));
+      assert.throws(() => dayInfo(cfg(), d), /use YYYY-MM-DD/, JSON.stringify(d));
+    }
+  });
+
+  test('"today" and "yesterday" are accepted', () => {
+    const t = dayInfo(cfg(), 'today');
+    assert.match(t.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(t.time, /^\d{2}:\d{2}$/);
+    assert.equal(Date.parse(t.date) - Date.parse(dayInfo(cfg(), 'yesterday').date), 864e5);
+  });
+
+  test('Date objects are still accepted and not subject to the string rules', () => {
+    assert.equal(dayInfo(cfg(), new Date('2026-06-15T10:00:00Z')).date, '2026-06-15');
   });
 
   test('leap day', () => {

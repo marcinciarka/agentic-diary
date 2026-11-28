@@ -5,6 +5,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { encryptBlob, randomId } from '../src/crypto.js';
+import { checkStaged, stagedVaultBlobs, readStaged } from '../src/hook.js';
+import { FORMAT, VAULT_GITIGNORE } from '../src/vault.js';
 import { initGitRepo, git, ROOT } from './helpers.js';
 
 const HOOK = path.join(ROOT, 'src', 'hook.js');
@@ -27,6 +29,22 @@ function runHook(repo, env = {}) {
 }
 
 const fresh = () => initGitRepo();
+const FORMAT_JSON = JSON.stringify(FORMAT, null, 2) + '\n';
+const expectedFixed = (n) => (n === '.gitignore' ? VAULT_GITIGNORE : FORMAT_JSON);
+
+function putLink(repo, rel, target) {
+  const f = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.symlinkSync(target, f);
+  const r = git(repo, ['add', '-f', '--', rel]);
+  assert.equal(r.code, 0, r.stderr);
+}
+
+function putExec(repo, rel, data) {
+  put(repo, rel, data);
+  const r = git(repo, ['update-index', '--chmod=+x', '--', rel]);
+  assert.equal(r.code, 0, r.stderr);
+}
 
 describe('pre-commit hook (src/hook.js)', () => {
   test('nothing staged passes', () => {
@@ -38,8 +56,8 @@ describe('pre-commit hook (src/hook.js)', () => {
     put(repo, `vault/m/${randomId()}`, blob('meta'));
     put(repo, `vault/d/${randomId()}`, blob('data', 'x', 'y'.repeat(5000)));
     put(repo, 'vault/keycheck', blob('keycheck', 'vault'));
-    put(repo, 'vault/vault.json', '{"format":"agentic-diary","version":1}');
-    put(repo, 'vault/.gitignore', '*\n');
+    put(repo, 'vault/vault.json', FORMAT_JSON);
+    put(repo, 'vault/.gitignore', VAULT_GITIGNORE);
     put(repo, 'vault/m/.gitkeep', '');
     put(repo, 'vault/d/.gitkeep', '');
     const r = runHook(repo);
@@ -97,12 +115,14 @@ describe('pre-commit hook (src/hook.js)', () => {
     for (const rel of [
       'photo.jpg', 'notes.md', 'diary-2026.md', 'images/a.png', 'vault.json', 'keycheck', 'm/' + 'a'.repeat(32),
       'srcx/a.js', 'vaultx/m/' + 'a'.repeat(32), 'my photo.jpg', 'sub/src/x.js', '.env', 'NOTES.txt', 'README.md.bak',
+      'docs/photo.jpg', 'docs/scan.pdf', '.claude/settings.local.json', '.claude/notes.md', 'test/fixture.jpg', 'src/data.csv', 'src/x.sh', 'src/noext',
+      'bin/diary', 'web/photo.png', '.githooks/x.sh', '.claude/skills/diary/photo.png', '.github/secrets.env',
     ]) {
       const repo = fresh();
       put(repo, rel, 'content');
       const r = runHook(repo);
       assert.equal(r.code, 1, rel);
-      assert.match(r.stderr, /file outside the vault and the project code/, rel);
+      assert.match(r.stderr, /not a known project file \(could be unencrypted diary data\)/, rel);
     }
   });
 
@@ -110,7 +130,7 @@ describe('pre-commit hook (src/hook.js)', () => {
     const repo = fresh();
     for (const rel of [
       'src/crypto.js', 'src/deep/x.js', 'bin/diary.js', 'test/a.test.js', 'web/app.js', 'docs/FORMAT.md', '.github/workflows/x.yml',
-      '.githooks/pre-commit', '.claude/settings.json', '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md',
+      '.githooks/pre-commit', '.claude/settings.json', '.claude/skills/diary/SKILL.md', 'web/icon.svg', 'web/app.css', 'src/data.JSON', 'src/X.JS', 'src/lib.mjs', 'src/lib.cjs', 'docs/a.yaml', '.github/workflows/y.yml', 'src/notes.txt', '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md',
       'CLAUDE.md', 'AGENTS.md', 'LICENSE', 'diary',
     ]) put(repo, rel, 'ok');
     const r = runHook(repo);
@@ -167,6 +187,119 @@ describe('pre-commit hook (src/hook.js)', () => {
     const repo = fresh();
     put(repo, `vault/d/${randomId()}`, encryptBlob(KEY, 'data', 'x', crypto.randomBytes(5 * 1024 * 1024)));
     assert.equal(runHook(repo).code, 0);
+  });
+});
+
+describe('stricter rules', () => {
+  test('symlinks are blocked inside and outside the vault', () => {
+    for (const rel of [`vault/m/${randomId()}`, `vault/d/${randomId()}`, 'vault/keycheck', 'src/link.js', 'docs/link.md', 'web/app.js']) {
+      const repo = fresh();
+      putLink(repo, rel, '/etc/passwd');
+      const r = runHook(repo);
+      assert.equal(r.code, 1, rel);
+      assert.match(r.stderr, rel.startsWith('vault/') ? /not a regular file \(mode 120000\)/ : /submodules and symlinks are not allowed/, rel);
+    }
+  });
+
+  test('executable blobs in the vault are blocked (must be mode 100644)', () => {
+    const repo = fresh();
+    putExec(repo, `vault/m/${randomId()}`, blob());
+    const r = runHook(repo);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /not a regular file \(mode 100755\)/);
+  });
+
+  test('submodules (gitlinks) are blocked', () => {
+    const repo = fresh();
+    const sub = fresh();
+    git(sub, ['commit', '-q', '--allow-empty', '-m', 'x']);
+    const sha = git(sub, ['rev-parse', 'HEAD']).stdout.trim();
+    const r0 = git(repo, ['update-index', '--add', '--cacheinfo', `160000,${sha},src/sub`]);
+    assert.equal(r0.code, 0, r0.stderr);
+    const r = runHook(repo);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /submodules and symlinks are not allowed/);
+  });
+
+  test('.gitkeep files in the vault must be empty', () => {
+    const repo = fresh();
+    put(repo, 'vault/m/.gitkeep', 'smuggled plaintext');
+    put(repo, 'vault/d/.gitkeep', '');
+    const r = runHook(repo);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /vault\/m\/\.gitkeep: must be empty/);
+    assert.ok(!r.stderr.includes('vault/d/.gitkeep'));
+  });
+
+  test('vault.json / .gitignore must have the exact expected content (script mode)', () => {
+    for (const [rel, content] of [['vault/vault.json', '{"format":"agentic-diary","version":1}'], ['vault/vault.json', FORMAT_JSON + 'extra plaintext'],
+      ['vault/.gitignore', '*\n'], ['vault/.gitignore', VAULT_GITIGNORE + '!secret.md\n']]) {
+      const repo = fresh();
+      put(repo, rel, content);
+      const r = runHook(repo);
+      assert.equal(r.code, 1, rel);
+      assert.match(r.stderr, new RegExp(`${rel.replace('.', '\\.')}: unexpected content`));
+    }
+    const ok = fresh();
+    put(ok, 'vault/vault.json', FORMAT_JSON);
+    put(ok, 'vault/.gitignore', VAULT_GITIGNORE);
+    assert.equal(runHook(ok).code, 0);
+  });
+
+  test('"not a known project file" wording for outside files', () => {
+    const repo = fresh();
+    put(repo, 'docs/photo.jpg', 'x');
+    const r = runHook(repo);
+    assert.match(r.stderr, /docs\/photo\.jpg: not a known project file \(could be unencrypted diary data\)/);
+  });
+});
+
+describe('exported API', () => {
+  test('checkStaged returns problem strings (no process exit), honours vaultPrefix and expectedFixed', () => {
+    const repo = fresh();
+    put(repo, `secrets/vault/m/${randomId()}`, 'plaintext');
+    put(repo, `secrets/vault/d/${randomId()}`, blob('data'));
+    put(repo, 'secrets/vault/vault.json', 'tampered');
+    put(repo, 'photo.jpg', 'x');
+    const none = checkStaged(repo, { vaultPrefix: 'secrets/vault' });
+    assert.equal(none.length, 2, none.join('|'));
+    assert.ok(none.some((p) => /is NOT an encrypted blob/.test(p)));
+    assert.ok(none.some((p) => /^photo\.jpg:/.test(p)));
+    const strict = checkStaged(repo, { vaultPrefix: 'secrets/vault/', expectedFixed });
+    assert.equal(strict.length, 3);
+    assert.ok(strict.some((p) => p === 'secrets/vault/vault.json: unexpected content'));
+    // default prefix "vault": those files are just "outside files" now
+    assert.ok(checkStaged(repo).every((p) => /not a known project file/.test(p)));
+    assert.deepEqual(checkStaged(fresh()), []);
+  });
+
+  test('stagedVaultBlobs lists added/modified vault files only; readStaged returns the staged bytes', () => {
+    const repo = fresh();
+    const id1 = randomId();
+    const id2 = randomId();
+    const b1 = blob();
+    put(repo, `vault/m/${id1}`, b1);
+    put(repo, `vault/d/${id2}`, blob('data'));
+    put(repo, 'vault/keycheck', blob('keycheck', 'vault'));
+    put(repo, 'src/x.js', '1');
+    assert.deepEqual(stagedVaultBlobs(repo).sort(), [`vault/d/${id2}`, `vault/keycheck`, `vault/m/${id1}`].sort());
+    assert.ok(readStaged(repo, `vault/m/${id1}`).equals(b1));
+    fs.writeFileSync(path.join(repo, `vault/m/${id1}`), 'changed in worktree only');
+    assert.ok(readStaged(repo, `vault/m/${id1}`).equals(b1), 'reads the index, not the working tree');
+    git(repo, ['commit', '-q', '--no-verify', '-m', 'seed']);
+    assert.deepEqual(stagedVaultBlobs(repo), []);
+    git(repo, ['rm', '-q', '-f', '--', `vault/m/${id1}`]);
+    assert.deepEqual(stagedVaultBlobs(repo), [], 'deletions are not listed');
+    assert.deepEqual(checkStaged(repo), [], 'deleting a vault file is fine');
+  });
+
+  test('importing the module does not run the hook (only when it is the entry script)', () => {
+    const repo = fresh();
+    put(repo, 'photo.jpg', 'x');
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(HOOK)}); console.log('imported')`], { cwd: repo, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /imported/);
+    assert.equal(r.stderr, '');
   });
 });
 

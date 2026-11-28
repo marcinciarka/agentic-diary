@@ -23,6 +23,7 @@ const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
  */
 export function normalizePath(input, { allowRoot = false } = {}) {
   if (typeof input !== 'string') throw new PathError('Path must be a string.');
+  if (INVISIBLE.test(input)) throw new PathError('Invalid invisible character in path.');
   const s = input.normalize('NFC').trim();
   if (s.length > MAX_PATH) throw new PathError('Path is too long.');
   const parts = [];

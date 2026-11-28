@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  Vault, VaultError, checkVaultFormat, CONFIG_PATH, INSTRUCTIONS_PATH, DEFAULT_INSTRUCTIONS, FORMAT,
+  Vault, VaultError, checkVaultFormat, validateMeta, CONFIG_PATH, INSTRUCTIONS_PATH, DEFAULT_INSTRUCTIONS, FORMAT, VAULT_GITIGNORE,
 } from '../src/vault.js';
 import { generateKey, parseKey, encryptBlob, decryptBlob, DiaryKeyError, randomId } from '../src/crypto.js';
 import { PathError } from '../src/paths.js';
@@ -15,6 +15,7 @@ const paths = (v) => v.list().map((e) => e.path);
 const files = (v) => v.list().filter((e) => e.kind === 'file').map((e) => e.path);
 const code = (c) => (e) => e instanceof VaultError && e.code === c;
 const sleep = (ms) => { const t = Date.now() + ms; while (Date.now() < t); };
+const META_FILE_SIZE = 48 + 2048 + 16;
 const ls = (d) => fs.readdirSync(d).filter((n) => /^[0-9a-f]{32}$/.test(n));
 
 describe('init / open', () => {
@@ -115,7 +116,7 @@ describe('read / write', () => {
     assert.equal(v.stat('b.bin').mime, 'application/octet-stream');
   });
 
-  test('overwrite keeps created and id, changes rev/updated, removes old data blob', () => {
+  test('overwrite keeps created, gets a NEW meta id and rev, removes old meta and data blobs', () => {
     const { vault: v, dir } = initVault();
     const a = v.writeFile('a.md', buf('one'));
     sleep(5);
@@ -125,13 +126,19 @@ describe('read / write', () => {
     assert.equal(b.created, a.created);
     assert.notEqual(b.rev, a.rev);
     assert.notEqual(b.blob, a.blob);
-    assert.equal(b.id, a.id);
+    assert.notEqual(b.id, a.id, 'every write gets a new meta id');
     assert.ok(b.updated > a.updated);
     assert.equal(v.readText('a.md'), 'two');
+    assert.ok(!fs.existsSync(path.join(dir, 'm', a.id)), 'old meta blob deleted');
+    assert.ok(fs.existsSync(path.join(dir, 'm', b.id)));
+    assert.ok(!fs.existsSync(path.join(dir, 'd', a.blob)), 'old data blob deleted');
     assert.equal(ls(path.join(dir, 'd')).length, dBefore.length, 'no leaked data blob');
-    assert.equal(ls(path.join(dir, 'm')).length, mBefore.length, 'same metadata blob reused');
-    assert.ok(!fs.existsSync(path.join(dir, 'd', a.blob)));
-    assert.equal(files(v).filter((p) => p === 'a.md').length, 1);
+    assert.equal(ls(path.join(dir, 'm')).length, mBefore.length, 'metadata blob count unchanged');
+    assert.equal(v._loadMetas().filter((m) => m.path === 'a.md').length, 1, 'exactly one meta for the path');
+    // also visible to a fresh instance
+    const v2 = Vault.open(dir, v2key(v));
+    assert.equal(v2._loadMetas().filter((m) => m.path === 'a.md').length, 1);
+    assert.equal(v2.readText('a.md'), 'two');
   });
 
   test('baseRev conflict detection', () => {
@@ -579,7 +586,8 @@ describe('rotateKey', () => {
     const before = v.list().map((e) => [e.path, e.kind]);
     const created = v.stat('journal/2026/a.md').created;
     const oldKeycheck = fs.readFileSync(path.join(dir, 'keycheck'));
-    const newKey = v.rotateKey();
+    const { key: newKey, skipped } = v.rotateKey();
+    assert.deepEqual(skipped, []);
     assert.notEqual(newKey, oldKey);
     assert.throws(() => Vault.open(dir, oldKey), code('badkey'));
     const v2 = Vault.open(dir, newKey);
@@ -590,6 +598,7 @@ describe('rotateKey', () => {
     assert.ok(!fs.readFileSync(path.join(dir, 'keycheck')).equals(oldKeycheck));
     assert.deepEqual(v2.verify().problems, []);
     assert.equal(v2.instructions(), DEFAULT_INSTRUCTIONS);
+    for (const f of ls(path.join(dir, 'm'))) assert.equal(fs.statSync(path.join(dir, 'm', f)).size, META_FILE_SIZE, 'meta padding survives rotation');
     // the rotated instance keeps working with the new key
     v.writeFile('after.md', buf('post'));
     assert.equal(Vault.open(dir, newKey).readText('after.md'), 'post');
@@ -600,31 +609,126 @@ describe('rotateKey', () => {
     const { vault: v, dir, root } = initVault();
     v.writeFile('a.md', buf('A'));
     const nk = generateKey();
-    assert.equal(v.rotateKey(nk), nk);
+    assert.equal(v.rotateKey(nk).key, nk);
     assert.deepEqual(fs.readdirSync(root), ['vault']);
     assert.equal(Vault.open(dir, nk).readText('a.md'), 'A');
     assert.throws(() => v.rotateKey('bad'), DiaryKeyError);
+    assert.deepEqual(fs.readdirSync(root), ['vault']);
   });
 
-  test('no data blob/meta from the old key remains (every blob decrypts only with new key)', () => {
+  test('no blob from the old key remains', () => {
     const { vault: v, dir, key } = initVault();
     v.writeFile('a.md', buf('A'));
-    const nk = v.rotateKey();
+    v.rotateKey();
     const old = parseKey(key);
     for (const f of walkFiles(dir).filter((x) => /\/(m|d)\/[0-9a-f]{32}$/.test(x))) {
       const kind = f.includes('/m/') ? 'meta' : 'data';
       assert.throws(() => decryptBlob(old, kind, path.basename(f), fs.readFileSync(f)));
     }
-    assert.ok(nk);
   });
 
-  test('refuses when metadata is unreadable', () => {
-    const { vault: v, dir } = initVault();
-    fs.writeFileSync(path.join(dir, 'm', randomId()), crypto.randomBytes(400));
+  test('a missing data blob is skipped with a warning instead of aborting', () => {
+    const { vault: v, dir, root } = initVault();
+    v.writeFile('good.md', buf('good'));
+    const bad = v.writeFile('lost.md', buf('lost'));
+    fs.rmSync(path.join(dir, 'd', bad.blob));
+    const warnings = [];
+    const { key: nk, skipped } = v.rotateKey(undefined, { log: (m) => warnings.push(m) });
+    assert.deepEqual(skipped, ['lost.md']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /lost\.md/);
+    const v2 = Vault.open(dir, nk);
+    assert.equal(v2.readText('good.md'), 'good');
+    assert.equal(v2.stat('lost.md'), null);
+    assert.deepEqual(v2.verify().problems, []);
+    assert.deepEqual(fs.readdirSync(root), ['vault']);
+  });
+
+  test('refuses (code "broken") when a metadata blob cannot be decrypted; leaves nothing behind', () => {
+    const { vault: v, dir, root, key } = initVault();
+    v.writeFile('a.md', buf('A'));
+    fs.writeFileSync(path.join(dir, 'm', randomId()), crypto.randomBytes(2112));
+    const before = ls(path.join(dir, 'm')).length;
     assert.throws(() => v.rotateKey(), code('broken'));
+    assert.deepEqual(fs.readdirSync(root), ['vault'], 'no .vault-rotate-* directory');
+    assert.equal(ls(path.join(dir, 'm')).length, before);
+    assert.equal(Vault.open(dir, key).readText('a.md'), 'A', 'vault untouched, old key still works');
   });
 });
 
+describe('recoverForeign', () => {
+  test('re-encrypts items written under the old key after a rotation elsewhere', () => {
+    const { vault: base, dir, root, key: oldKey } = initVault();
+    base.writeFile('shared.md', buf('shared'));
+    base.close();
+    const dirB = path.join(root, 'deviceB');
+    fs.cpSync(dir, dirB, { recursive: true });
+    // device A rotates
+    const a = Vault.open(dir, oldKey);
+    const { key: newKey } = a.rotateKey();
+    // device B (still on the old key) writes a file, a nested file and a folder
+    const b = Vault.open(dirB, oldKey);
+    b.writeFile('journal/2026/offline.md', buf('written with the old key'));
+    b.writeFile('pic.png', crypto.randomBytes(500));
+    b.mkdir('only-b/folder');
+    const bPng = b.readFile('pic.png').data;
+    // "git merge": bring B's new blobs into A's rotated vault
+    const known = new Set([...ls(path.join(dir, 'm')), ...ls(path.join(dir, 'd'))]);
+    for (const sub of ['m', 'd']) {
+      for (const f of ls(path.join(dirB, sub))) {
+        if (!fs.existsSync(path.join(dir, sub, f)) && !known.has(f)) fs.copyFileSync(path.join(dirB, sub, f), path.join(dir, sub, f));
+      }
+    }
+    const v = Vault.open(dir, newKey);
+    assert.ok(v.brokenMetas().length > 0, 'foreign metadata shows up as broken');
+    assert.throws(() => v.readFile('journal/2026/offline.md'), code('notfound'));
+    assert.ok(v.verify().problems.length > 0);
+    const recovered = v.recoverForeign(oldKey);
+    assert.ok(recovered.includes('journal/2026/offline.md'));
+    assert.ok(recovered.includes('pic.png'));
+    const v2 = Vault.open(dir, newKey);
+    assert.equal(v2.readText('journal/2026/offline.md'), 'written with the old key');
+    assert.ok(v2.readFile('pic.png').data.equals(bPng));
+    assert.equal(v2.readText('shared.md'), 'shared');
+    assert.equal(v2.stat('only-b/folder').kind, 'folder');
+    assert.deepEqual(v2.brokenMetas(), []);
+    assert.deepEqual(v2.verify().problems, []);
+    assert.deepEqual(v2.verify().orphans, []);
+    assert.deepEqual(checkVaultFormat(dir).problems, []);
+    // nothing is left that the old key can read
+    const old = parseKey(oldKey);
+    for (const f of walkFiles(dir).filter((x) => /\/(m|d)\/[0-9a-f]{32}$/.test(x))) {
+      const kind = f.includes('/m/') ? 'meta' : 'data';
+      assert.throws(() => decryptBlob(old, kind, path.basename(f), fs.readFileSync(f)), `${f} still readable with the old key`);
+    }
+    // second run is a no-op
+    assert.deepEqual(v2.recoverForeign(oldKey), []);
+  });
+
+  test('ignores blobs from a third key; wrong old key recovers nothing; bad key throws', () => {
+    const { vault: v, dir } = initVault();
+    const third = generateKey();
+    const tmp = initVault(third);
+    tmp.vault.writeFile('x.md', buf('from another vault'));
+    for (const sub of ['m', 'd']) for (const f of ls(path.join(tmp.dir, sub))) fs.copyFileSync(path.join(tmp.dir, sub, f), path.join(dir, sub, f));
+    assert.ok(v.brokenMetas().length > 0);
+    assert.deepEqual(v.recoverForeign(generateKey()), []);
+    assert.ok(v.brokenMetas().length > 0, 'still broken');
+    assert.throws(() => v.recoverForeign('nope'), DiaryKeyError);
+    // with the right (third) key it does get imported
+    assert.ok(v.recoverForeign(third).includes('x.md'));
+    assert.equal(v.readText('x.md'), 'from another vault');
+  });
+
+  test('foreign metadata whose data blob is missing is skipped, not fatal', () => {
+    const { vault: v, dir } = initVault();
+    const third = generateKey();
+    const tmp = initVault(third);
+    tmp.vault.writeFile('x.md', buf('data'));
+    for (const f of ls(path.join(tmp.dir, 'm'))) fs.copyFileSync(path.join(tmp.dir, 'm', f), path.join(dir, 'm', f));
+    assert.deepEqual(v.recoverForeign(third).filter((p) => p === 'x.md'), []);
+  });
+});
 describe('cache', () => {
   test('writes by another Vault instance are seen (add, overwrite, remove)', () => {
     const { vault: v1, dir, key } = initVault();
@@ -891,5 +995,195 @@ describe('PLAINTEXT LEAK: nothing sensitive reaches the disk', () => {
     const blob = fs.readFileSync(path.join(dir, 'd', v.stat('z.bin').blob));
     const tail = blob.subarray(blob.length - 5000, blob.length - 16);
     assert.ok(new Set(tail).size > 200, 'ciphertext of zeros must not be zeros');
+  });
+});
+
+describe('metadata padding', () => {
+  const metaSizes = (dir) => ls(path.join(dir, 'm')).map((f) => fs.statSync(path.join(dir, 'm', f)).size);
+
+  test('every m/ file has exactly the same size, whatever it describes', () => {
+    const { vault: v, dir } = initVault();
+    v.mkdir('f');
+    v.writeFile('a.md', buf('x'));
+    v.writeFile('journal/2026/11/a-much-longer-entry-name.md', buf('y'.repeat(100_000)));
+    v.writeFile('img.png', crypto.randomBytes(10_000));
+    const longPath = ['a'.repeat(250), 'b'.repeat(250), 'c'.repeat(250), 'd'.repeat(250), 'file.md'].join('/');
+    assert.ok(Buffer.byteLength(longPath) > 1000);
+    v.writeFile(longPath, buf('z'));
+    v.mkdir('é'.repeat(100) + '/' + 'ü'.repeat(100));
+    const sizes = metaSizes(dir);
+    assert.ok(sizes.length > 10);
+    assert.deepEqual([...new Set(sizes)], [META_FILE_SIZE]);
+    assert.equal(META_FILE_SIZE, 2112);
+    // the files still read back
+    assert.equal(v.readText(longPath), 'z');
+  });
+
+  test('padding holds after move, overwrite, config change and for the keycheck-independent m/ set', () => {
+    const { vault: v, dir } = initVault();
+    v.writeFile('a.md', buf('1'));
+    v.writeFile('a.md', buf('2'));
+    v.move('a.md', 'x/y/b.md');
+    v.move('x', 'z');
+    v.appendText('z/y/b.md', 'more');
+    assert.deepEqual([...new Set(metaSizes(dir))], [META_FILE_SIZE]);
+  });
+
+  test('data blobs are not padded to the metadata size (they use padme)', () => {
+    const { vault: v, dir } = initVault();
+    const m = v.writeFile('big.bin', crypto.randomBytes(100_000));
+    assert.ok(fs.statSync(path.join(dir, 'd', m.blob)).size > 100_000);
+  });
+});
+
+describe('validateMeta', () => {
+  const good = () => ({
+    v: 1, kind: 'file', path: 'a/b.md', mime: 'text/markdown; charset=utf-8', size: 3, blob: 'a'.repeat(32), rev: 'b'.repeat(32),
+    created: '2026-01-01T00:00:00.000Z', updated: '2026-01-01T00:00:00Z',
+  });
+  const folder = () => ({ v: 1, kind: 'folder', path: 'a', created: '2026-01-01T00:00:00.000Z', updated: '2026-01-01T00:00:00.000Z' });
+
+  test('accepts well-formed file and folder metadata', () => {
+    assert.doesNotThrow(() => validateMeta(good()));
+    assert.doesNotThrow(() => validateMeta(folder()));
+    assert.equal(validateMeta(good()).path, 'a/b.md');
+  });
+
+  test('rejects malformed metadata', () => {
+    const bad = [
+      null, undefined, 'str', 5, [], [good()],
+      { ...good(), kind: 'symlink' }, { ...good(), kind: undefined },
+      { ...good(), path: undefined }, { ...good(), path: 5 }, { ...good(), path: '../x' }, { ...good(), path: '/abs.md' },
+      { ...good(), path: 'a//b.md' }, { ...good(), path: 'a\\b.md' }, { ...good(), path: '' }, { ...good(), path: 'a‮b' }, { ...good(), path: 'con.txt' },
+      { ...good(), created: 'yesterday' }, { ...good(), updated: undefined }, { ...good(), created: 1700000000000 }, { ...folder(), updated: '2026-01-01' },
+      { ...good(), blob: 'xyz' }, { ...good(), blob: 'A'.repeat(32) }, { ...good(), blob: undefined }, { ...good(), blob: '../../etc/passwd' },
+      { ...good(), rev: 'nothex' }, { ...good(), rev: undefined },
+      { ...good(), size: -1 }, { ...good(), size: 1.5 }, { ...good(), size: '3' }, { ...good(), size: Number.MAX_SAFE_INTEGER + 2 },
+      { ...good(), mime: 5 }, { ...good(), mime: 'x'.repeat(101) },
+    ];
+    for (const m of bad) assert.throws(() => validateMeta(m), Error, JSON.stringify(m));
+  });
+
+  test('malformed (but correctly encrypted) metadata is "broken", never crashes list()', () => {
+    const { vault: v, dir, key } = initVault();
+    v.writeFile('ok.md', buf('fine'));
+    const k = parseKey(key);
+    const evil = [
+      { ...good(), path: '../../escape.md' }, { ...good(), kind: 'weird' }, { ...good(), blob: '../x' }, [], 'string', null,
+      { ...good(), size: 'big' }, { kind: 'file' },
+    ];
+    const ids = evil.map((m) => {
+      const id = randomId();
+      fs.writeFileSync(path.join(dir, 'm', id), encryptBlob(k, 'meta', id, Buffer.from(JSON.stringify(m)), { minPadded: 2048 }));
+      return id;
+    });
+    // also: valid JSON/shape but not JSON at all
+    const nj = randomId();
+    fs.writeFileSync(path.join(dir, 'm', nj), encryptBlob(k, 'meta', nj, Buffer.from('not json{'), { minPadded: 2048 }));
+    ids.push(nj);
+    let listed;
+    assert.doesNotThrow(() => { listed = v.list(); });
+    assert.deepEqual(listed.map((e) => e.path).filter((p) => !p.startsWith('.diary')), ['ok.md']);
+    const broken = v.brokenMetas().map((b) => b.id).sort();
+    assert.deepEqual(broken, ids.sort());
+    assert.ok(v.verify().problems.length >= ids.length);
+    assert.equal(v.readText('ok.md'), 'fine');
+    assert.deepEqual(v.search('fine').map((r) => r.path), ['ok.md']);
+    assert.doesNotThrow(() => v.stat('ok.md'));
+    assert.doesNotThrow(() => v.writeFile('new.md', buf('still writable')));
+  });
+});
+
+describe('verify --fix with broken metadata', () => {
+  test('orphans are KEPT (orphansKept) while broken metadata exists', () => {
+    const { vault: v, dir } = initVault();
+    v.writeFile('a.md', buf('A'));
+    const oid = randomId();
+    fs.writeFileSync(path.join(dir, 'd', oid), encryptBlob(v.key, 'data', oid, buf('maybe referenced by foreign meta')));
+    fs.writeFileSync(path.join(dir, 'm', randomId()), crypto.randomBytes(2112));
+    fs.writeFileSync(path.join(dir, 'm', '.tmp-x'), 'tmp');
+    const r = v.verify({ fix: true });
+    assert.deepEqual(r.orphans, [oid]);
+    assert.equal(r.orphansKept, true);
+    assert.ok(fs.existsSync(path.join(dir, 'd', oid)), 'orphan not deleted');
+    assert.ok(!fs.existsSync(path.join(dir, 'm', '.tmp-x')), 'temp files are still cleaned');
+    assert.ok(r.problems.length >= 1);
+  });
+
+  test('orphansKept is false without --fix or without broken metadata', () => {
+    const { vault: v, dir } = initVault();
+    const oid = randomId();
+    fs.writeFileSync(path.join(dir, 'd', oid), encryptBlob(v.key, 'data', oid, buf('o')));
+    assert.equal(v.verify().orphansKept, false);
+    assert.equal(v.verify({ fix: true }).orphansKept, false);
+    assert.ok(!fs.existsSync(path.join(dir, 'd', oid)));
+    fs.writeFileSync(path.join(dir, 'm', randomId()), crypto.randomBytes(2112));
+    assert.equal(v.verify().orphansKept, false, 'only meaningful with fix');
+  });
+});
+
+describe('checkVaultFormat: fixed files and structure', () => {
+  test('VAULT_GITIGNORE export matches the file written by init', () => {
+    const { dir } = initVault();
+    assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), VAULT_GITIGNORE);
+    assert.equal(fs.readFileSync(path.join(dir, 'vault.json'), 'utf8'), JSON.stringify(FORMAT, null, 2) + '\n');
+    assert.match(VAULT_GITIGNORE, /^\*\n/);
+  });
+
+  test('missing or altered vault.json / .gitignore', () => {
+    const { dir } = initVault();
+    fs.rmSync(path.join(dir, 'vault.json'));
+    fs.rmSync(path.join(dir, '.gitignore'));
+    assert.deepEqual(checkVaultFormat(dir).problems, ['vault/vault.json is missing', 'vault/.gitignore is missing']);
+    fs.writeFileSync(path.join(dir, 'vault.json'), '{"format":"agentic-diary","version":1}');
+    fs.writeFileSync(path.join(dir, '.gitignore'), VAULT_GITIGNORE + '!secret.md\n');
+    assert.deepEqual(checkVaultFormat(dir).problems, ['vault/vault.json has unexpected content', 'vault/.gitignore has unexpected content']);
+    fs.writeFileSync(path.join(dir, 'vault.json'), JSON.stringify(FORMAT, null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), VAULT_GITIGNORE);
+    assert.deepEqual(checkVaultFormat(dir).problems, []);
+  });
+
+  test('.gitkeep files must be empty', () => {
+    const { dir } = initVault();
+    fs.writeFileSync(path.join(dir, 'm', '.gitkeep'), 'PLAINTEXT SMUGGLED IN A GITKEEP');
+    fs.writeFileSync(path.join(dir, 'd', '.gitkeep'), 'x');
+    assert.deepEqual(checkVaultFormat(dir).problems.sort(), ['vault/d/.gitkeep must be empty', 'vault/m/.gitkeep must be empty']);
+  });
+
+  test('subdirectories and non-regular files in m/ or d/ are problems (no crash)', () => {
+    const { dir } = initVault();
+    fs.mkdirSync(path.join(dir, 'm', 'subdir'));
+    fs.mkdirSync(path.join(dir, 'd', 'a'.repeat(32)));
+    fs.symlinkSync('/etc/hostname', path.join(dir, 'm', 'b'.repeat(32)));
+    fs.symlinkSync(path.join(dir, 'keycheck'), path.join(dir, 'd', 'c'.repeat(32)));
+    let r;
+    assert.doesNotThrow(() => { r = checkVaultFormat(dir); });
+    assert.deepEqual(r.problems.sort(), [
+      `vault/d/${'a'.repeat(32)} is not a regular file`,
+      `vault/d/${'c'.repeat(32)} is not a regular file`,
+      `vault/m/${'b'.repeat(32)} is not a regular file`,
+      'vault/m/subdir is not a regular file',
+    ]);
+  });
+
+  test('extra directories at the vault root, and m/ or d/ being plain files', () => {
+    const { dir } = initVault();
+    fs.mkdirSync(path.join(dir, 'extra'));
+    assert.ok(checkVaultFormat(dir).problems.includes('unexpected folder vault/extra'));
+    const { dir: d2 } = initVault();
+    fs.rmSync(path.join(d2, 'm'), { recursive: true });
+    fs.writeFileSync(path.join(d2, 'm'), 'x');
+    let r;
+    assert.doesNotThrow(() => { r = checkVaultFormat(d2); });
+    assert.ok(r.problems.includes('unexpected file vault/m'));
+  });
+
+  test('keycheck as a directory or symlink is a problem', () => {
+    const { dir } = initVault();
+    fs.rmSync(path.join(dir, 'keycheck'));
+    fs.mkdirSync(path.join(dir, 'keycheck'));
+    let r;
+    assert.doesNotThrow(() => { r = checkVaultFormat(dir); });
+    assert.ok(r.problems.length >= 1);
   });
 });
