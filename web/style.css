@@ -506,3 +506,9 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 
 img.pending { background: var(--code-bg); }
 .image-full.pending { min-width: min(320px, 100%); min-height: 200px; }
+
+/* Live updates: what just changed elsewhere fades from yellow to its normal background.
+   Only a "from" keyframe, so it ends on whatever background the element has (e.g. the active tree row). */
+@keyframes live-flash { from { background-color: var(--mark); } }
+.flash { animation: live-flash 2.5s ease-out; border-radius: 4px; }
+pre.plain .line { display: block; min-height: 1lh; }

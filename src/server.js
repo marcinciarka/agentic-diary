@@ -229,6 +229,81 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
     return normalizePath(p, { allowRoot });
   }
 
+  // ------------------------------------------------------------ live updates
+  // Every write, move and delete (from this server, the CLI in another process,
+  // or a git pull) rewrites a blob in vault/m, so watching that one flat folder
+  // is enough. After a short quiet period the tree is compared with the last
+  // snapshot (path -> rev) and the changed paths go to every open
+  // /api/events stream as Server-Sent Events.
+  const live = { streams: new Set(), snapshot: null, watcher: null, timer: null };
+
+  function snapshotOf(v) {
+    return new Map(v.list().map((e) => [e.path, e.rev || e.kind]));
+  }
+
+  function endStreams() {
+    for (const s of live.streams) s.res.end();
+    live.streams.clear();
+    live.snapshot = null;
+  }
+
+  function pushChanges() {
+    if (!state.vault || !live.streams.size) return;
+    let next;
+    try {
+      next = snapshotOf(state.vault);
+    } catch (e) {
+      log(`[diary] live update failed: ${e.message}`);
+      return;
+    }
+    const prev = live.snapshot || new Map();
+    live.snapshot = next;
+    const changed = [...next.keys()].filter((p) => prev.get(p) !== next.get(p));
+    const removed = [...prev.keys()].filter((p) => !next.has(p));
+    if (changed.length || removed.length) sendEvent({ changed, removed });
+  }
+
+  function sendEvent(data) {
+    const msg = data ? `data: ${JSON.stringify(data)}\n\n` : ': ping\n\n';
+    for (const s of live.streams) {
+      // A stream outlives neither its session (expiry, lock) nor the unlocked vault.
+      if (!state.vault || !state.sessions.has(s.sid)) {
+        s.res.end();
+        live.streams.delete(s);
+      } else s.res.write(msg);
+    }
+  }
+
+  function startWatching() {
+    if (live.watcher) return;
+    try {
+      live.watcher = fs.watch(path.join(vaultDir, 'm'), () => {
+        clearTimeout(live.timer);
+        live.timer = setTimeout(pushChanges, 150);
+      });
+      live.watcher.on('error', (e) => log(`[diary] live updates stopped: ${e.message}`));
+      live.watcher.unref();
+      const ping = setInterval(() => sendEvent(null), 25 * 1000); // keeps proxies/tunnels from closing idle streams
+      ping.unref();
+      live.watcher.on('close', () => clearInterval(ping));
+    } catch (e) {
+      log(`[diary] live updates unavailable: ${e.message}`);
+    }
+  }
+
+  function openEvents(req, res, sid, v) {
+    startWatching();
+    if (!live.snapshot) live.snapshot = snapshotOf(v);
+    res.writeHead(200, baseHeaders({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Content-Security-Policy': "default-src 'none'" }));
+    res.write(': connected\n\n');
+    const s = { res, sid };
+    live.streams.add(s);
+    req.on('close', () => {
+      live.streams.delete(s);
+      if (!live.streams.size) live.snapshot = null; // the next stream starts from a fresh snapshot
+    });
+  }
+
   async function api(req, res, url, sid) {
     const route = `${req.method} ${url.pathname}`;
 
@@ -262,6 +337,7 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
       // Lock means locked: end every session, and forget a key typed into the UI.
       state.sessions.clear();
       state.startToken = null;
+      endStreams();
       if (!state.keyFromEnv && state.vault) {
         state.vault.close();
         state.vault = null;
@@ -279,6 +355,8 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
           config: { dailyPath: cfg.dailyPath, timezone: cfg.timezone, locale: cfg.locale },
         });
       }
+      case 'GET /api/events':
+        return openEvents(req, res, sid, v);
       case 'GET /api/today': {
         const info = dayInfo(v.config());
         return sendJson(res, 200, { path: info.path, exists: !!v.stat(info.path), heading: info.heading, date: info.date });
@@ -399,6 +477,10 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
     });
   });
   server.requestTimeout = 5 * 60 * 1000;
+  server.on('close', () => {
+    live.watcher?.close();
+    clearTimeout(live.timer);
+  });
 
   return { server, state, startUrl: () => `http://${host.includes(':') ? `[${host}]` : host}:${port}/auth?token=${state.startToken}` };
 }
@@ -420,6 +502,10 @@ export async function startServer({ vaultDir, keyString, port = 4321, host = '12
   console.log(`Diary web app running${keyString ? '' : ' (locked — unlock with your key in the browser)'}.`);
   console.log(`\n  Open: ${url}\n`);
   console.log('This link works once, within 10 minutes; afterwards unlock with your key. Press Ctrl+C to stop.');
+  if (!keyString) {
+    console.log('\nThe link signs you in, but the diary still needs your key. To skip that, start the server with');
+    console.log('DIARY_KEY_FILE set, e.g.  DIARY_KEY_FILE=~/.diary-key ./diary serve');
+  }
   if (open) {
     const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     try {

@@ -27,6 +27,8 @@ const state = {
   searchAbort: null,
   searchQuery: '',       // kept in memory only, never in the URL
   lastSessionCheck: 0,
+  live: null,            // AbortController of the live-update stream
+  shown: null,           // {path, keys, els} of the file on screen, to find what changed
 };
 
 // Tabs of this app tell each other when the diary is locked.
@@ -96,6 +98,7 @@ async function enterApp() {
     if (e.status !== 401) toast('Could not load the diary: ' + e.message, 'error');
     return;
   }
+  startLive();
   if (state.resumeEditor && state.editor) {
     state.resumeEditor = false;
     renderTree();
@@ -122,6 +125,8 @@ function handleUnauthorized() {
 
 /** Forget everything decrypted that we hold in memory. */
 function wipe({ keepHash = false } = {}) {
+  stopLive();
+  state.shown = null;
   if (state.editor) { state.editor.destroy(); state.editor = null; }
   if (state.searchAbort) state.searchAbort.abort();
   revokeAll();
@@ -258,13 +263,13 @@ function buildTreeList(folder) {
       text: settings ? '⚙ .diary (settings)' : basename(p),
     });
     const li = h('li', { class: settings ? 'tree-settings' : null },
-      h('div', { class: 'tree-row' + (active === p ? ' active' : '') }, toggle, link));
+      h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p }, toggle, link));
     if (open) li.append(buildTreeList(p));
     ul.append(li);
   }
   for (const p of c.files) {
     const kind = fileKind(p, state.byPath.get(p)?.mime);
-    ul.append(h('li', null, h('div', { class: 'tree-row' + (active === p ? ' active' : '') },
+    ul.append(h('li', null, h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p },
       h('span', { class: 'tree-spacer', 'aria-hidden': 'true' }),
       h('a', {
         href: hashFor(p),
@@ -522,7 +527,8 @@ async function fetchText(path) {
   return { text: await res.text(), rev: res.headers.get('X-Diary-Rev'), type: res.headers.get('Content-Type') || '' };
 }
 
-async function renderFile(main, path, token) {
+async function renderFile(main, path, token, { quiet = false } = {}) {
+  state.shown = null;
   const entry = state.byPath.get(path);
   if (entry && entry.kind === 'folder') { navigate(hashFor(path, true)); return; }
   const kind = fileKind(path, entry?.mime);
@@ -536,6 +542,7 @@ async function renderFile(main, path, token) {
     const fig = h('figure', { class: 'image-figure' }, img, h('figcaption', { text: basename(path) }));
     view.append(header, fig);
     main.replaceChildren(view);
+    state.shown = { path, keys: [entry?.rev], els: [fig] };
     loadImage(img, path, entry?.rev, entry?.mime, () => {
       if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' }));
     });
@@ -549,22 +556,30 @@ async function renderFile(main, path, token) {
     return;
   }
 
-  main.replaceChildren(h('div', { class: 'view loading', 'aria-busy': 'true' }, header));
+  if (!quiet) main.replaceChildren(h('div', { class: 'view loading', 'aria-busy': 'true' }, header));
   const { text } = await fetchText(path);
   if (token !== state.renderToken) return;
+  let shown;
   if (kind === 'markdown') {
+    const html = renderMarkdown(text, linkResolvers(path));
     const body = h('div', { class: 'markdown' });
-    setRenderedHtml(body, renderMarkdown(text, linkResolvers(path)), metaOf);
+    setRenderedHtml(body, html, metaOf);
+    shown = { path, keys: markdownBlockKeys(html), els: blocksOf(body) };
     if (!text.trim()) body.append(h('p', { class: 'muted', text: 'This entry is empty.' }));
     view.append(header, body);
-  } else if (kind === 'json') {
-    let pretty = text;
-    try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch { /* show as-is */ }
-    view.append(header, h('pre', { class: 'plain', text: pretty }));
   } else {
-    view.append(header, h('pre', { class: 'plain', text }));
+    let shownText = text;
+    if (kind === 'json') {
+      try { shownText = JSON.stringify(JSON.parse(text), null, 2); } catch { /* show as-is */ }
+    }
+    // One element per line, so a live update can highlight the lines that changed.
+    const lines = shownText.split('\n');
+    const pre = h('pre', { class: 'plain' }, lines.map((l) => h('span', { class: 'line', text: l })));
+    shown = { path, keys: lines, els: [...pre.children] };
+    view.append(header, pre);
   }
   main.replaceChildren(view);
+  state.shown = shown;
 }
 
 async function renderEditor(main, path, token) {
@@ -608,6 +623,164 @@ async function refreshTreeQuietly() {
     await loadTree();
     renderTree();
   } catch { /* ignore; next navigation retries */ }
+}
+
+// ---------------------------------------------------------------------------
+// Live updates. The server pushes an event whenever the vault changes (an
+// agent writing through the CLI, another tab, a git pull). We reload the tree,
+// compare revisions with what we had, re-render the view if it is affected and
+// give whatever changed a fading yellow background. Our own saves already
+// updated state.byPath, so they do not light up.
+
+function startLive() {
+  if (state.live) return;
+  const ctl = new AbortController();
+  state.live = ctl;
+  (async () => {
+    let delay = 1000;
+    while (!ctl.signal.aborted) {
+      const started = Date.now();
+      try {
+        await api.events(() => applyLiveChange(), ctl.signal);
+      } catch (e) {
+        if (e.status === 401) return; // handleUnauthorized takes over
+      }
+      if (ctl.signal.aborted) return;
+      if (Date.now() - started > 30000) delay = 1000;
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 30000);
+      if (!ctl.signal.aborted) applyLiveChange(); // catch up on anything missed while disconnected
+    }
+  })();
+}
+
+function stopLive() {
+  state.live?.abort();
+  state.live = null;
+}
+
+let liveBusy = false;
+let livePending = false;
+async function applyLiveChange() {
+  if (liveBusy) { livePending = true; return; }
+  liveBusy = true;
+  try {
+    do {
+      livePending = false;
+      await refreshFromServer();
+    } while (livePending);
+  } finally {
+    liveBusy = false;
+  }
+}
+
+async function refreshFromServer() {
+  if ($('app').hidden) return;
+  const before = state.byPath;
+  try { await loadTree(); } catch { return; }
+  const changed = new Set();
+  const removed = new Set();
+  for (const [p, e] of state.byPath) {
+    const old = before.get(p);
+    if (!old || old.kind !== e.kind || (e.kind === 'file' && old.rev !== e.rev)) changed.add(p);
+  }
+  for (const p of before.keys()) if (!state.byPath.has(p)) removed.add(p);
+  if (!changed.size && !removed.size) return;
+  renderTree();
+  // Light up each changed row, or its nearest visible folder when collapsed.
+  for (const p of changed) {
+    for (let q = p; q; q = dirname(q)) {
+      const row = document.querySelector(`#tree .tree-row[data-path="${CSS.escape(q)}"]`);
+      if (row) { flash(row); break; }
+    }
+  }
+  await refreshMain(changed, removed);
+}
+
+async function refreshMain(changed, removed) {
+  const r = state.route;
+  const main = $('main');
+  const scroll = main.scrollTop;
+  if (r.type === 'recent') {
+    renderRecent(main);
+    main.scrollTop = scroll;
+    flashLinks(main, changed);
+  } else if (r.type === 'folder') {
+    if (removed.has(r.path)) { render(); return; }
+    if (![...changed, ...removed].some((p) => dirname(p) === r.path)) return;
+    renderFolder(main, r.path);
+    main.scrollTop = scroll;
+    flashLinks(main, changed);
+  } else if (r.type === 'file') {
+    if (r.edit) {
+      // Never reload under the user's cursor; the editor's own conflict check runs on save.
+      if (removed.has(r.path)) toast('This file was moved or deleted elsewhere.', 'error');
+      else if (changed.has(r.path)) toast('This entry was changed elsewhere. Saving will ask which version to keep.');
+      return;
+    }
+    if (removed.has(r.path)) { render(); return; }
+    // The file itself, or something next to it (e.g. an image it shows).
+    if (!changed.has(r.path) && ![...changed].some((p) => dirname(p) === dirname(r.path))) return;
+    const old = state.shown;
+    const token = ++state.renderToken;
+    await renderFile(main, r.path, token, { quiet: true });
+    if (token !== state.renderToken) return;
+    main.scrollTop = scroll;
+    flashBlocks(old, state.shown);
+  }
+}
+
+/** Light up the blocks of `cur` whose content was not in `old` (a multiset compare). */
+function flashBlocks(old, cur) {
+  if (!old || !cur || old.path !== cur.path) return;
+  const counts = new Map();
+  for (const k of old.keys) counts.set(k, (counts.get(k) || 0) + 1);
+  let first = null;
+  cur.keys.forEach((k, i) => {
+    const n = counts.get(k);
+    if (n) { counts.set(k, n - 1); return; }
+    flash(cur.els[i]);
+    first ||= cur.els[i];
+  });
+  first?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function flashLinks(root, changed) {
+  const hrefs = new Set([...changed].flatMap((p) => [hashFor(p), hashFor(p, true)]));
+  for (const a of root.querySelectorAll('a[href]')) if (hrefs.has(a.getAttribute('href'))) flash(a);
+}
+
+function flash(el) {
+  if (!el) return;
+  el.classList.remove('flash');
+  void el.offsetWidth; // restart the animation if it is already running
+  el.classList.add('flash');
+  el.addEventListener('animationend', () => el.classList.remove('flash'), { once: true });
+}
+
+// Highlightable blocks of rendered Markdown: list items, table rows and every
+// other top-level element.
+function blocksOf(root) {
+  return [...root.querySelectorAll(':scope > :not(ul, ol, table, :has(> table)), li, tr')];
+}
+
+/**
+ * A comparison key per block of renderer output, in blocksOf() order. Parsed
+ * in an inert <template> (no image loads); images add their revision, so a
+ * replaced picture counts as a change even when the Markdown is the same.
+ */
+function markdownBlockKeys(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = '<div>' + html + '</div>';
+  return blocksOf(tpl.content.firstElementChild).map((el) => {
+    let key = el.outerHTML;
+    for (const img of el.querySelectorAll('img[src^="/api/file?path="]')) {
+      let p = '';
+      try { p = decodeURIComponent(img.getAttribute('src').slice('/api/file?path='.length)); } catch { /* keep '' */ }
+      key += '\u0000' + (state.byPath.get(p)?.rev || '');
+    }
+    return key;
+  });
 }
 
 // ---------------------------------------------------------------------------

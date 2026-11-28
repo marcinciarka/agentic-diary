@@ -103,6 +103,29 @@ export const api = {
     try { return await request('POST', '/api/lock', { allow401: true }); } finally { clearToken(); }
   },
   tree: () => request('GET', '/api/tree'),
+  /**
+   * Follow the server's change stream until it ends or `signal` aborts. Calls
+   * onEvent({changed, removed}) per event. EventSource cannot send the bearer
+   * token, so this reads the Server-Sent Events from a fetch body instead.
+   */
+  async events(onEvent, signal) {
+    const res = await request('GET', '/api/events', { raw: true, signal });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const data = buf.slice(0, i).split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('\n');
+        buf = buf.slice(i + 2);
+        let event = null;
+        try { event = data ? JSON.parse(data) : null; } catch { /* ignore a malformed event */ }
+        if (event) onEvent(event);
+      }
+    }
+  },
   today: () => request('GET', '/api/today'),
   search: (q, signal) => request('GET', '/api/search?q=' + encodeURIComponent(q), { signal }),
   readFile: (path) => request('GET', fileUrl(path), { raw: true }),

@@ -912,3 +912,54 @@ describe('server never leaves plaintext on disk', () => {
     assert.ok(Vault.open(s.dir, s.key).readText('SECRET-MOVED-DIR/SECRET-SERVER-FILE.md').includes('SECRET-SERVER-BODY'));
   });
 });
+
+describe('live updates (/api/events)', () => {
+  /** Open the event stream; returns {events, ended, close}. */
+  function openStream(s, cookie) {
+    return new Promise((resolve, reject) => {
+      const events = [];
+      let buf = '';
+      let ended = false;
+      const req = http.get({ host: '127.0.0.1', port: s.port, path: '/api/events', headers: { Authorization: cookie } }, (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (c) => {
+          buf += c;
+          for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+            const line = buf.slice(0, i).split('\n').find((l) => l.startsWith('data:'));
+            if (line) events.push(JSON.parse(line.slice(5)));
+          }
+        });
+        res.on('end', () => { ended = true; });
+        resolve({ status: res.statusCode, type: res.headers['content-type'], events, isEnded: () => ended, close: () => req.destroy() });
+      });
+      req.on('error', reject);
+    });
+  }
+
+  async function until(fn, ms = 3000) {
+    const end = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  test('needs a session; reports writes from another process; ends on lock', async () => {
+    const s = await start();
+    assert.equal((await s.req('GET', '/api/events')).status, 401);
+    const cookie = await login(s);
+    const st = await openStream(s, cookie);
+    assert.equal(st.status, 200);
+    assert.match(st.type, /^text\/event-stream/);
+    // Same as the CLI: a separate Vault instance writing to the same directory.
+    const other = Vault.open(s.dir, s.key);
+    other.writeFile('notes/a.md', Buffer.from('hello'));
+    await until(() => st.events.length >= 1);
+    assert.deepEqual(st.events[0], { changed: ['notes', 'notes/a.md'], removed: [] });
+    other.move('notes/a.md', 'notes/b.md');
+    await until(() => st.events.length >= 2);
+    assert.deepEqual(st.events[1], { changed: ['notes/b.md'], removed: ['notes/a.md'] });
+    assert.equal((await s.req('POST', '/api/lock', { cookie })).status, 200);
+    await until(() => st.isEnded());
+  });
+});

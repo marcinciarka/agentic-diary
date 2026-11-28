@@ -134,7 +134,9 @@ After that, open `http://127.0.0.1:4321` and paste your key. With no `DIARY_KEY`
 the server starts locked and unlocks only in the browser.
 
 You get a folder tree, Today, search, a markdown editor with live preview,
-image paste or drag-and-drop, uploads, and move, rename and delete. To read
+image paste or drag-and-drop, uploads, and move, rename and delete. Changes
+made elsewhere, for example by an agent through the CLI, show up live, and
+what changed is briefly highlighted. To read
 from another device, use an SSH tunnel (`ssh -L 4321:127.0.0.1:4321 host`)
 rather than exposing the server.
 
