@@ -66,7 +66,9 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   `diary cat`, your notes) is sent to the model provider like any other
   conversation. Choose a provider and settings you're comfortable with, and
   keep `recentDays` in `.diary/config.json` small if you don't want much
-  history loaded every time.
+  history loaded every time. `contextPinned` files are sent in every session,
+  `contextExclude` keeps files out of the recent entries, and
+  `contextMaxBytes` caps the total.
 * **Cloud agent sessions** (e.g. Claude Code on the web or mobile): the key is
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)

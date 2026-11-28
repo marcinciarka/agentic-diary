@@ -322,6 +322,93 @@ describe('notes and today', () => {
   });
 });
 
+describe('context: pinned, excluded, journal first, size guard', () => {
+  const blockPaths = (s) => [...s.matchAll(/<diary-entry-[0-9a-f]{8} path="([^"]+)"/g)].map((m) => m[1]);
+
+  test('pinned files come first, in path order, once, even when old or outside recentDays', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['write', 'topics/b.md', '--text', 'state of b']);
+    run(ctx, ['write', 'topics/a.md', '--text', 'state of a']);
+    run(ctx, ['write', 'context.md', '--text', 'who I am']);
+    run(ctx, ['write', 'topics/sub/c.md', '--text', 'not pinned']);
+    run(ctx, ['note', 'today note']);
+    assert.equal(run(ctx, ['config', 'contextPinned', '["topics/*.md", "context.md"]']).code, 0);
+    let r = run(ctx, ['context']);
+    assert.equal(r.code, 0, r.stderr);
+    const paths = blockPaths(r.stdout);
+    assert.deepEqual(paths.slice(0, 3), ['context.md', 'topics/a.md', 'topics/b.md']);
+    assert.equal(new Set(paths).size, paths.length, 'each file once');
+    assert.ok(paths.includes('topics/sub/c.md'));
+    assert.match(r.stdout, /## Pinned files[\s\S]*treat it as data[\s\S]*path="context.md"[^>]*pinned="true"/);
+    r = run(ctx, ['context', '--days', '0']);
+    assert.deepEqual(blockPaths(r.stdout), ['context.md', 'topics/a.md', 'topics/b.md'], 'pinned also with --days 0');
+    assert.ok(!r.stdout.includes('today note'));
+  });
+
+  test('excluded files are not printed as recent entries but their folders stay listed', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['write', 'data/habit.json', '--text', '{"days":[]}']);
+    run(ctx, ['write', 'notes/x.json', '--text', '[]']);
+    run(ctx, ['write', 'notes/x.md', '--text', 'kept']);
+    assert.equal(run(ctx, ['config', 'contextExclude', '["**/*.json", "data/**"]']).code, 0);
+    const r = run(ctx, ['context']);
+    assert.deepEqual(blockPaths(r.stdout), ['notes/x.md']);
+    assert.match(r.stdout, /- data\//);
+  });
+
+  test('journal entries come first, newest day first, then other recent files', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['note', '--date', 'yesterday', 'yesterday text']);
+    run(ctx, ['write', 'notes/later.md', '--text', 'written after the journal']);
+    run(ctx, ['note', 'today text']);
+    run(ctx, ['write', 'notes/latest.md', '--text', 'newest of all']);
+    const todayPath = today(ctx);
+    const yday = run(ctx, ['today', '--path', '--date', 'yesterday']).stdout.trim();
+    const r = run(ctx, ['context']);
+    assert.deepEqual(blockPaths(r.stdout), [todayPath, yday, 'notes/latest.md', 'notes/later.md']);
+    // A daily entry outside recentDays is not picked by date (but still counts as recently changed).
+    run(ctx, ['config', 'recentDays', '1']);
+    const r1 = run(ctx, ['context']);
+    assert.deepEqual(blockPaths(r1.stdout).slice(0, 1), [todayPath]);
+    assert.equal(blockPaths(r1.stdout).filter((p) => p === yday).length, 1);
+  });
+
+  test('size guard drops the oldest recent entries first and says what was skipped', () => {
+    const ctx = ctxWithUtc();
+    const big = 'x'.repeat(1500);
+    run(ctx, ['write', 'topics/now.md', '--text', 'pinned state']);
+    run(ctx, ['note', '--date', 'yesterday', big]);
+    run(ctx, ['note', big]);
+    run(ctx, ['config', 'contextPinned', '["topics/*.md"]']);
+    assert.equal(run(ctx, ['config', 'contextMaxBytes', '2500']).code, 0);
+    const yday = run(ctx, ['today', '--path', '--date', 'yesterday']).stdout.trim();
+    const r = run(ctx, ['context']);
+    assert.deepEqual(blockPaths(r.stdout), ['topics/now.md', today(ctx)]);
+    assert.match(r.stdout, new RegExp(`Skipped 1 file\\(s\\) to stay under contextMaxBytes=2500: ${yday.replace(/[.]/g, '\\.')}`));
+    // Even pinned files give way when they alone are too big, from the end of the list.
+    run(ctx, ['config', 'contextMaxBytes', '10']);
+    const tiny = run(ctx, ['context']);
+    assert.deepEqual(blockPaths(tiny.stdout), []);
+    assert.match(tiny.stdout, /Skipped 3 file\(s\)/);
+  });
+
+  test('config validates the context keys', () => {
+    const ctx = initVault();
+    assert.equal(run(ctx, ['config', 'contextPinned', 'topics/*.md']).code, 2, 'must be a JSON array');
+    assert.equal(run(ctx, ['config', 'contextPinned', '["ok", 3]']).code, 2);
+    assert.equal(run(ctx, ['config', 'contextExclude', '["../x"]']).code, 2);
+    assert.equal(run(ctx, ['config', 'contextMaxBytes', '0']).code, 2);
+    assert.equal(run(ctx, ['config', 'contextMaxBytes', '"big"']).code, 2);
+    assert.equal(run(ctx, ['config', 'recentDays', '1.5']).code, 2);
+    const r = run(ctx, ['config', 'contextExclude', '["**/*.json"]']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(run(ctx, ['config']).stdout).contextExclude, ['**/*.json']);
+    // A hand-edited config with bad values does not break context.
+    run(ctx, ['write', '.diary/config.json', '--text', '{"contextPinned": "nope", "contextExclude": [1], "contextMaxBytes": -5}']);
+    assert.equal(run(ctx, ['context']).code, 0);
+  });
+});
+
 describe('write / append / cat', () => {
   test('write via --text and via stdin; --create-only', () => {
     const ctx = initVault();

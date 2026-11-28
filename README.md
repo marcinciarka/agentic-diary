@@ -102,6 +102,23 @@ instructions in the web app, or with
 `./diary write .diary/instructions.md`. When the agent is done it runs
 `./diary sync`.
 
+### Using the diary as the agent's long-term memory
+
+If the agent keeps "living" files up to date (a current-state file per topic,
+small data files), tell `diary context` what to load:
+
+```sh
+./diary config contextPinned '["topics/*.md", "context.md"]'   # always printed in full
+./diary config contextExclude '["**/*.json", "data/**"]'      # never printed as recent entries
+```
+
+Patterns use `*` (within a folder), `**` (any folders) and `?`. Recent
+entries are the journal of the last `recentDays` days, picked by the date in
+`dailyPath`, followed by other text files changed in that period. Each file is
+printed once. If everything together exceeds `contextMaxBytes` (default
+200 KB), the oldest recent entries are skipped first and the output lists
+them.
+
 ### On the go (Claude Code on the web or mobile)
 
 1. Connect your diary repository to Claude Code on the web.
@@ -152,7 +169,7 @@ rather than exposing the server.
 diary note [text]                 append a timestamped note to today's entry (or stdin)
                                   [--date YYYY-MM-DD|yesterday] [--no-time]
 diary today                       show today's entry
-diary context [--days N]          personal instructions + settings + recent entries (for agents)
+diary context [--days N]          personal instructions + settings + pinned files + recent entries (for agents)
 diary write <path> [--text T]     create/replace a file from --text or stdin   [--create-only]
 diary append <path> [text]        append to a file
 diary cat <path>...               print files
@@ -164,7 +181,7 @@ diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
-diary config [key value]          settings: timezone, dailyPath, locale, recentDays, theme
+diary config [key value]          settings: timezone, dailyPath, locale, recentDays, contextPinned, …
 diary status | verify [--fix] | check | rotate-key | recover | import | export | install-hooks | keygen
 ```
 
@@ -178,7 +195,10 @@ command, run `npm link`.
 | `dailyPath`  | `journal/{YYYY}/{MM}/{YYYY}-{MM}-{DD}.md`   | where `note` / Today write                |
 | `timezone`   | system time zone at `init`                  | IANA zone used for "today" and timestamps |
 | `locale`     | `en-GB`                                     | language of the daily heading, and of dates and plural forms in the web app |
-| `recentDays` | `7`                                         | how much history `diary context` loads    |
+| `recentDays` | `7`                                         | how many days of journal (and other recent changes) `diary context` loads |
+| `contextPinned` | `[]`                                     | glob patterns of files `diary context` always prints in full, e.g. `["topics/*.md", "context.md"]` |
+| `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
+| `contextMaxBytes` | `200000`                               | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
 
 ## Images in entries

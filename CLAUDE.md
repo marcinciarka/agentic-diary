@@ -31,8 +31,14 @@ instructions are encrypted: load them with `./diary context`.
 ## Workflow
 
 1. `./diary context` — read the owner's personal instructions, settings
-   (time zone, daily entry path), folder list and recent entries. Follow the
-   personal instructions; they override the defaults below.
+   (time zone, daily entry path), folder list, pinned files and recent
+   entries. Follow the personal instructions; they override the defaults
+   below. Pinned files (`contextPinned` in the settings) are the owner's
+   always-relevant files, such as a current-state file per topic: keep them
+   up to date when something they describe changes. If the owner wants a
+   file always loaded, or never loaded (big data files), set
+   `./diary config contextPinned '["topics/*.md"]'` or
+   `./diary config contextExclude '["**/*.json"]'` (JSON arrays of globs).
 2. Write:
    - note into today's entry (adds a `## HH:MM` heading):
      ```sh

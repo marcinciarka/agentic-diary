@@ -15,6 +15,9 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
    instructions in its output and follow them (language, tone, where things go).
    If it fails because no key is set, tell the user to set `DIARY_KEY` (or
    `DIARY_KEY_FILE`, the path of a file containing the key) and stop.
+   Files printed under "Pinned files" are always-relevant (e.g. one
+   current-state file per topic). When the request changes what one of them
+   describes, update that file too, writing the whole file back.
 2. **Decide where it goes.**
    - A thought, event or note about today → today's entry: `./diary note`.
    - A note about another day → `./diary note --date YYYY-MM-DD` (or
