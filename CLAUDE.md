@@ -27,10 +27,16 @@ instructions are encrypted: load them with `./diary context`.
    (time zone, daily entry path), folder list and recent entries. Follow the
    personal instructions; they override the defaults below.
 2. Write:
-   - quick note into today's entry: `./diary note "text"` (adds a `## HH:MM` heading)
-   - longer text: `./diary note <<'EOF'` … `EOF`
-   - specific file: `./diary write <path> <<'EOF'` … `EOF` (replaces the file);
-     `./diary append <path> <<'EOF'` … `EOF` (appends)
+   - note into today's entry (adds a `## HH:MM` heading):
+     ```sh
+     ./diary note <<'DIARY_EOF'
+     The user's text, verbatim — quoted heredoc, so the shell expands nothing.
+     DIARY_EOF
+     ```
+     Never put user text inside double quotes on a command line (`$`, backticks
+     and `!` would be interpreted by the shell).
+   - specific file: `./diary write <path> <<'DIARY_EOF'` … `DIARY_EOF` (replaces the file);
+     `./diary append <path> <<'DIARY_EOF'` … `DIARY_EOF` (appends)
    - photo: `./diary attach /tmp/photo.jpg journal/2026/11 --move`, then
      reference it from the entry with a relative link: `![Sunset](photo.jpg)`
    - organise: `./diary mkdir <folder>`, `./diary mv <from> <to>`, `./diary rm <path>`

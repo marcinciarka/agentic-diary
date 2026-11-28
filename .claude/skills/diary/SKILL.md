@@ -22,10 +22,13 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
    - If the user's text is ambiguous about the day or place, ask briefly.
 3. **Write it** in the owner's voice, preserving their wording:
    ```sh
-   ./diary note <<'EOF'
+   ./diary note <<'DIARY_EOF'
    Text of the note…
-   EOF
+   DIARY_EOF
    ```
+   Always use a quoted heredoc delimiter (`'DIARY_EOF'`) so the shell does not
+   expand `$`, backticks or `!` in the user's text. Never pass user text inside
+   double quotes on the command line.
    Use `./diary write <path>` / `./diary append <path>` (same heredoc style)
    for files other than the daily entry, and `--no-time` to skip the `## HH:MM`
    heading.
