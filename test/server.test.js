@@ -5,7 +5,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createApp, startServer } from '../src/server.js';
+import { createApp, startServer, isLoopback } from '../src/server.js';
 import { Vault, VaultError } from '../src/vault.js';
 import { generateKey } from '../src/crypto.js';
 import { initVault, tmpDir, ROOT } from './helpers.js';
@@ -41,7 +41,7 @@ async function start({ withKey = true, host = '127.0.0.1' } = {}) {
 function request(s, method, p, { headers = {}, body, cookie, host, mutating } = {}) {
   const isMut = mutating ?? !['GET', 'HEAD'].includes(method);
   const h = { ...(isMut ? { 'X-Diary-Request': '1' } : {}), ...headers };
-  if (cookie) h.Cookie = cookie;
+  if (cookie) h.Authorization = cookie;
   if (host !== undefined) h.Host = host;
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: s.port, method, path: p, headers: h }, (res) => {
@@ -69,24 +69,19 @@ const JSON_H = { 'Content-Type': 'application/json' };
 const jbody = (o) => JSON.stringify(o);
 const q = (o) => new URLSearchParams(o).toString();
 
-/** Sign in with the startup link; returns the Cookie header value. */
-async function login(s) {
-  const r = await s.req('GET', `/auth?token=${s.state.startToken}`);
-  assert.equal(r.status, 303);
-  return r.cookie.split(';')[0];
-}
-
+/** Create a session by unlocking with the key; returns the Authorization header value. */
 async function unlock(s, key = s.key) {
   const r = await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key }) });
   assert.equal(r.status, 200, r.text);
-  return r.cookie.split(';')[0];
+  return `Bearer ${r.json().session}`;
 }
+const login = unlock;
 
 const put = (s, cookie, p, body, headers = {}) =>
   s.req('PUT', `/api/file?${q({ path: p })}`, { cookie, body, headers });
 const get = (s, cookie, p) => s.req('GET', `/api/file?${q({ path: p })}`, { cookie });
 
-describe('authentication', () => {
+describe('authentication (bearer sessions, no cookies)', () => {
   test('API without a session is 401; /api/session reports unauthenticated', async () => {
     const s = await start();
     for (const [m, p] of [['GET', '/api/tree'], ['GET', '/api/today'], ['GET', '/api/search?q=x'], ['GET', '/api/file?path=a'],
@@ -101,45 +96,104 @@ describe('authentication', () => {
     assert.deepEqual(sess.json(), { authenticated: false, unlocked: false });
   });
 
-  test('a garbage or unknown session cookie is not a session', async () => {
+  test('garbage, malformed or unknown Authorization headers are not sessions', async () => {
     const s = await start();
-    for (const c of ['diary_sid=nope', 'diary_sid=', 'other=1', 'diary_sid', 'diary_sid=' + 'A'.repeat(43)]) {
-      const r = await s.req('GET', '/api/tree', { cookie: c });
-      assert.equal(r.status, 401, c);
+    for (const a of ['Bearer nope', 'Bearer ', 'Bearer', 'Basic ' + 'A'.repeat(43), 'bearer ' + 'A'.repeat(43), 'Bearer ' + 'A'.repeat(43),
+      'Bearer ' + 'A'.repeat(43) + ' x', 'Bearer ' + 'A'.repeat(200), 'Bearer a b', '']) {
+      const r = await s.req('GET', '/api/tree', { headers: { Authorization: a } });
+      assert.equal(r.status, 401, JSON.stringify(a));
     }
   });
 
-  test('/auth: wrong or missing token is 403 and sets no cookie', async () => {
+  test('cookies are NOT a session mechanism and are never set', async () => {
+    const s = await start();
+    const auth = await login(s);
+    const sid = auth.slice('Bearer '.length);
+    for (const c of [`diary_sid=${sid}`, `session=${sid}`, sid]) {
+      assert.equal((await s.req('GET', '/api/tree', { headers: { Cookie: c } })).status, 401, c);
+    }
+    const urls = [['GET', '/'], ['GET', '/api/session'], ['GET', '/api/tree'], ['POST', '/api/unlock']];
+    for (const [m, p] of urls) {
+      const r = await s.req(m, p, { cookie: auth, headers: JSON_H, body: m === 'POST' ? jbody({ key: s.key }) : undefined });
+      assert.equal(r.headers['set-cookie'], undefined, `${m} ${p}`);
+    }
+    const a = await s.req('GET', `/auth?token=${s.state.startToken}`);
+    assert.equal(a.headers['set-cookie'], undefined);
+  });
+
+  test('/auth: wrong or missing token is 403, sets nothing, and does not burn the real token', async () => {
     const s = await start();
     for (const p of ['/auth', '/auth?token=', '/auth?token=wrong', `/auth?token=${s.state.startToken}x`, `/auth?token=${s.state.startToken.slice(1)}`]) {
       const r = await s.req('GET', p);
       assert.equal(r.status, 403, p);
-      assert.equal(r.cookie, undefined);
+      assert.equal(r.headers.location, undefined);
+      assert.equal(r.headers['set-cookie'], undefined);
     }
+    assert.equal((await s.req('GET', `/auth?token=${s.state.startToken}`)).status, 303);
   });
 
-  test('/auth: correct token -> 303 to / with a hardened session cookie', async () => {
+  test('/auth: correct token -> 303 to /#session=<token>, single use', async () => {
     const s = await start();
-    const r = await s.req('GET', `/auth?token=${s.state.startToken}`);
+    const tok = s.state.startToken;
+    const r = await s.req('GET', `/auth?token=${tok}`);
     assert.equal(r.status, 303);
-    assert.equal(r.headers.location, '/');
-    assert.match(r.cookie, /^diary_sid=[A-Za-z0-9_-]{43};/);
-    assert.match(r.cookie, /HttpOnly/);
-    assert.match(r.cookie, /SameSite=Strict/);
-    assert.match(r.cookie, /Path=\//);
-    assert.match(r.cookie, /Max-Age=43200/);
-    const cookie = r.cookie.split(';')[0];
-    const sess = await s.req('GET', '/api/session', { cookie });
-    assert.deepEqual(sess.json(), { authenticated: true, unlocked: true });
-    assert.equal((await s.req('GET', '/api/tree', { cookie })).status, 200);
+    assert.match(r.headers.location, /^\/#session=[A-Za-z0-9_-]{43}$/);
+    const session = r.headers.location.split('=')[1];
+    assert.notEqual(session, tok, 'the session is not the start token');
+    assert.equal(r.headers['set-cookie'], undefined);
+    const auth = `Bearer ${session}`;
+    assert.deepEqual((await s.req('GET', '/api/session', { cookie: auth })).json(), { authenticated: true, unlocked: true });
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 200);
+    // the link is dead now
+    const again = await s.req('GET', `/auth?token=${tok}`);
+    assert.equal(again.status, 403);
+    assert.equal(again.headers.location, undefined);
+    assert.equal(s.state.startToken, null);
+    // the first session keeps working
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 200);
   });
 
-  test('every login creates a fresh, unpredictable session id', async () => {
+  test('/auth: the start link expires after 10 minutes', async () => {
+    const s = await start();
+    const tok = s.state.startToken;
+    const left = s.state.startTokenExpires - Date.now();
+    assert.ok(left > 9 * 60 * 1000 && left <= 10 * 60 * 1000, `ttl ${left}`);
+    s.state.startTokenExpires = Date.now() - 1;
+    const r = await s.req('GET', `/auth?token=${tok}`);
+    assert.equal(r.status, 403);
+    assert.equal(s.state.sessions.size, 0);
+  });
+
+  test('a session in the URL fragment form is accepted only as an Authorization header, not in the query', async () => {
+    const s = await start();
+    const auth = await login(s);
+    const sid = auth.slice(7);
+    assert.equal((await s.req('GET', `/api/tree?session=${sid}`)).status, 401);
+    assert.equal((await s.req('GET', `/api/tree?token=${sid}`)).status, 401);
+    assert.equal((await s.req('GET', '/api/tree', { headers: { 'X-Session': sid } })).status, 401);
+  });
+
+  test('every unlock creates a fresh, unpredictable session', async () => {
     const s = await start();
     const a = await login(s);
     const b = await login(s);
     assert.notEqual(a, b);
+    assert.match(a, /^Bearer [A-Za-z0-9_-]{43}$/);
     assert.equal(s.state.sessions.size, 2);
+  });
+
+  test('session expiry (12 h, sliding)', async () => {
+    const s = await start();
+    const auth = await login(s);
+    const sid = auth.slice(7);
+    s.state.sessions.set(sid, Date.now() - 1);
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 401);
+    assert.equal(s.state.sessions.has(sid), false);
+    const auth2 = await login(s);
+    const sid2 = auth2.slice(7);
+    s.state.sessions.set(sid2, Date.now() + 1000);
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth2 })).status, 200);
+    assert.ok(s.state.sessions.get(sid2) > Date.now() + 11 * 3600 * 1000, 'expiry slides forward');
   });
 
   test('startUrl contains the token and the port', async () => {
@@ -150,6 +204,18 @@ describe('authentication', () => {
     assert.equal(u.pathname, '/auth');
     assert.equal(u.searchParams.get('token'), s.state.startToken);
     assert.match(s.state.startToken, /^[A-Za-z0-9_-]{43}$/);
+  });
+});
+
+describe('isLoopback', () => {
+  test('loopback names and addresses', () => {
+    for (const h of ['localhost', '127.0.0.1', '127.1.2.3', '127.255.255.255', '::1']) assert.equal(isLoopback(h), true, h);
+  });
+  test('everything else, including look-alike host names', () => {
+    for (const h of ['127.evil.com', '127.0.0.1.evil.com', '0.0.0.0', '::', '192.168.1.1', '10.0.0.1', 'example.com', '', 'LOCALHOST.evil.com',
+      '128.0.0.1', '127.0.0', '::ffff:7f00:1x', '1::1', 'localhost.']) {
+      assert.equal(isLoopback(h), false, JSON.stringify(h));
+    }
   });
 });
 
@@ -277,79 +343,85 @@ describe('request guards', () => {
 });
 
 describe('unlock / lock', () => {
-  test('server started WITH a key: unlock needs the same key; right key -> 200 + cookie', async () => {
+  const unlockReq = (s, key) => s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key }) });
+
+  test('server started WITH a key: unlock needs the same key; right key -> {ok, session}', async () => {
     const s = await start();
-    const bad = await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key: generateKey() }) });
+    const bad = await unlockReq(s, generateKey());
     assert.equal(bad.status, 401);
-    assert.equal(bad.cookie, undefined);
+    assert.equal(bad.json().session, undefined);
     assert.match(bad.json().error, /Wrong diary key/);
     for (const key of ['', 'garbage', 123, null, undefined]) {
-      const r = await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key }) });
+      const r = await unlockReq(s, key);
       assert.equal(r.status, 401, String(key));
-      assert.equal(r.cookie, undefined);
+      assert.equal(r.json().session, undefined);
     }
-    const ok = await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key: s.key }) });
+    assert.equal(s.state.sessions.size, 0);
+    const ok = await unlockReq(s, s.key);
     assert.equal(ok.status, 200);
-    assert.deepEqual(ok.json(), { ok: true });
-    assert.match(ok.cookie, /^diary_sid=.+HttpOnly; SameSite=Strict/);
-    const cookie = ok.cookie.split(';')[0];
-    assert.equal((await s.req('GET', '/api/tree', { cookie })).status, 200);
-    // the key may have surrounding whitespace (copy/paste)
-    assert.equal((await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key: ` ${s.key}\n` }) })).status, 200);
+    const j = ok.json();
+    assert.equal(j.ok, true);
+    assert.match(j.session, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(ok.headers['set-cookie'], undefined);
+    const auth = `Bearer ${j.session}`;
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 200);
+    assert.equal((await unlockReq(s, ` ${s.key}\n`)).status, 200, 'whitespace around the key is tolerated');
   });
 
   test('server started WITHOUT a key stays locked until the right key is submitted', async () => {
     const s = await start({ withKey: false });
     assert.equal(s.state.vault, null);
-    // the startup link gives a session, but the vault is locked
-    const cookie = await login(s);
-    assert.deepEqual((await s.req('GET', '/api/session', { cookie })).json(), { authenticated: true, unlocked: false });
-    const locked = await s.req('GET', '/api/tree', { cookie });
+    // the start link gives a session, but the vault is locked
+    const r = await s.req('GET', `/auth?token=${s.state.startToken}`);
+    assert.equal(r.status, 303);
+    const auth = `Bearer ${r.headers.location.split('=')[1]}`;
+    assert.deepEqual((await s.req('GET', '/api/session', { cookie: auth })).json(), { authenticated: true, unlocked: false });
+    const locked = await s.req('GET', '/api/tree', { cookie: auth });
     assert.equal(locked.status, 401);
     assert.equal(locked.json().locked, true);
-    const noSession = await s.req('GET', '/api/tree');
-    assert.equal(noSession.status, 401);
-    // wrong key
-    const bad = await s.req('POST', '/api/unlock', { headers: JSON_H, body: jbody({ key: generateKey() }) });
+    assert.equal((await s.req('GET', '/api/tree')).status, 401);
+    const bad = await unlockReq(s, generateKey());
     assert.equal(bad.status, 401);
     assert.equal(s.state.vault, null, 'wrong key must not unlock');
-    assert.equal((await s.req('GET', '/api/tree', { cookie })).status, 401);
-    // right key
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 401);
     const ck = await unlock(s);
     assert.ok(s.state.vault);
     assert.equal((await s.req('GET', '/api/tree', { cookie: ck })).status, 200);
-    assert.equal((await s.req('GET', '/api/tree', { cookie })).status, 200, 'other session sees the unlocked vault');
+    assert.equal((await s.req('GET', '/api/tree', { cookie: auth })).status, 200, 'other session sees the unlocked vault');
   });
 
-  test('lock forgets the key (no env key) once the last session is gone', async () => {
+  test('lock ends ALL sessions, burns the start link, and forgets a typed-in key', async () => {
     const s = await start({ withKey: false });
     const c1 = await unlock(s);
     const c2 = await unlock(s);
-    let r = await s.req('POST', '/api/lock', { cookie: c1 });
-    assert.equal(r.status, 200);
-    assert.match(r.headers['set-cookie'][0], /diary_sid=; .*Max-Age=0/);
-    assert.ok(s.state.vault, 'another session is still active');
-    assert.equal((await s.req('GET', '/api/tree', { cookie: c1 })).status, 401, 'locked session is dead');
-    assert.equal((await s.req('GET', '/api/tree', { cookie: c2 })).status, 200);
     const keyBuf = s.state.vault.key;
-    r = await s.req('POST', '/api/lock', { cookie: c2 });
+    const r = await s.req('POST', '/api/lock', { cookie: c1 });
     assert.equal(r.status, 200);
-    assert.equal(s.state.vault, null);
+    assert.equal(r.headers['set-cookie'], undefined);
+    assert.equal(s.state.vault, null, 'key forgotten even though another session existed');
     assert.ok(keyBuf.every((b) => b === 0), 'key material wiped');
-    assert.equal((await s.req('GET', '/api/tree', { cookie: c2 })).status, 401);
-    assert.deepEqual((await s.req('GET', '/api/session')).json(), { authenticated: false, unlocked: false });
-    // unlock again works
+    assert.equal(s.state.sessions.size, 0);
+    assert.equal(s.state.startToken, null);
+    for (const c of [c1, c2]) assert.equal((await s.req('GET', '/api/tree', { cookie: c })).status, 401);
+    assert.deepEqual((await s.req('GET', '/api/session', { cookie: c2 })).json(), { authenticated: false, unlocked: false });
+    // old start link is dead
+    assert.equal((await s.req('GET', '/auth?token=')).status, 403);
+    // unlocking again works
     const c3 = await unlock(s);
     assert.equal((await s.req('GET', '/api/tree', { cookie: c3 })).status, 200);
   });
 
-  test('lock with an env key only ends the session; the server stays unlocked', async () => {
+  test('lock with an env key ends all sessions but the server keeps its key', async () => {
     const s = await start();
     const c1 = await login(s);
+    const c2 = await login(s);
     assert.equal((await s.req('POST', '/api/lock', { cookie: c1 })).status, 200);
     assert.ok(s.state.vault);
-    assert.equal((await s.req('GET', '/api/tree', { cookie: c1 })).status, 401);
-    // but anyone with the startup link can sign in again (that is the design)
+    assert.equal(s.state.sessions.size, 0);
+    assert.equal(s.state.startToken, null);
+    for (const c of [c1, c2]) assert.equal((await s.req('GET', '/api/tree', { cookie: c })).status, 401);
+    // the start link no longer works; unlocking with the key is the way back in
+    assert.equal(s.state.startToken, null);
     assert.equal((await s.req('GET', '/api/tree', { cookie: await login(s) })).status, 200);
   });
 
@@ -361,12 +433,15 @@ describe('unlock / lock', () => {
     assert.doesNotThrow(() => createApp({ vaultDir: ctx.dir, log() {} }));
   });
 
-  test('startServer refuses non-loopback hosts without allowRemote', async () => {
+  test('startServer refuses non-loopback hosts (including look-alikes) without allowRemote', async () => {
     const ctx = initVault();
-    await assert.rejects(
-      startServer({ vaultDir: ctx.dir, keyString: ctx.key, port: await freePort(), host: '0.0.0.0' }),
-      (e) => e instanceof VaultError && /Refusing to listen/.test(e.message),
-    );
+    for (const host of ['0.0.0.0', '127.evil.com', '192.168.0.5', '::']) {
+      await assert.rejects(
+        startServer({ vaultDir: ctx.dir, keyString: ctx.key, port: await freePort(), host }),
+        (e) => e instanceof VaultError && /Refusing to listen/.test(e.message),
+        host,
+      );
+    }
   });
 });
 
@@ -482,12 +557,20 @@ describe('API', () => {
   test('attachment file names are sanitised', async () => {
     const s = await start();
     const cookie = await login(s);
-    await put(s, cookie, "dir/Café 'x'; y‮.bin", 'x');
-    const r = await get(s, cookie, "dir/Café 'x'; y‮.bin");
+    await put(s, cookie, "dir/Café 'x'; y.bin", 'x');
+    const r = await get(s, cookie, "dir/Café 'x'; y.bin");
     const cd = r.headers['content-disposition'];
     assert.match(cd, /^attachment; filename="[\w.\- ]+"$/);
     assert.ok(!cd.includes('dir/'));
     assert.ok(!/[^\x20-\x7e]/.test(cd));
+  });
+
+  test('bidi / invisible / reserved names are rejected with 400', async () => {
+    const s = await start();
+    const cookie = await login(s);
+    for (const p of ['a\u202eb.md', 'a\u200bb.md', 'nul.txt', 'dir/CON', 'x'.repeat(1025)]) {
+      assert.equal((await put(s, cookie, p, 'x')).status, 400, JSON.stringify(p));
+    }
   });
 
   test('binary roundtrip of a 5 MB upload', async () => {
@@ -754,7 +837,7 @@ describe('uploads', () => {
     const outcome = await new Promise((resolve) => {
       const req = http.request({
         host: '127.0.0.1', port: s.port, method: 'PUT', path: '/api/file?path=huge.bin',
-        headers: { Cookie: cookie, 'X-Diary-Request': '1' },
+        headers: { Authorization: cookie, 'X-Diary-Request': '1' },
       }, (res) => {
         res.resume();
         res.on('end', () => resolve({ status: res.statusCode }));
@@ -784,7 +867,7 @@ describe('uploads', () => {
     const outcome = await new Promise((resolve) => {
       const req = http.request({
         host: '127.0.0.1', port: s.port, method: 'PUT', path: '/api/file?path=huge.bin',
-        headers: { Cookie: cookie, 'X-Diary-Request': '1' },
+        headers: { Authorization: cookie, 'X-Diary-Request': '1' },
       }, (res) => {
         res.resume();
         res.on('end', () => resolve({ status: res.statusCode }));
