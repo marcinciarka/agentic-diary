@@ -630,9 +630,13 @@ describe('config', () => {
     const kiri = run(ctx, ['context']).stdout.match(/Now: (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) \(Pacific\/Kiritimati\)/);
     assert.ok(kiri, 'context shows the zone');
     run(ctx, ['config', 'timezone', 'Pacific/Pago_Pago']); // UTC-11
-    const pago = run(ctx, ['context']).stdout.match(/Now: (\d{4}-\d{2}-\d{2}) /);
-    const diffDays = (Date.parse(kiri[1]) - Date.parse(pago[1])) / 864e5;
-    assert.equal(diffDays, 1, 'UTC+14 is always exactly one calendar day ahead of UTC-11');
+    const pago = run(ctx, ['context']).stdout.match(/Now: (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) \(Pacific\/Pago_Pago\)/);
+    assert.ok(pago, 'context shows the new zone');
+    // Compare full local date-times: UTC+14 is 25 hours ahead of UTC-11, so the
+    // calendar dates differ by one day, or by two between 10:00 and 11:00 UTC.
+    const local = (m) => Date.parse(`${m[1]}T${m[2]}:00Z`);
+    const diffMinutes = (local(kiri) - local(pago)) / 6e4;
+    assert.ok(Math.abs(diffMinutes - 25 * 60) <= 1, `expected 25 hours apart, got ${diffMinutes} minutes`);
   });
 });
 

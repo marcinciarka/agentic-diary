@@ -127,7 +127,12 @@ export function loadKeyString() {
   return keyCache ?? undefined;
 }
 
-const FORBIDDEN_SOURCES = ['/proc', '/sys', '/dev', '/etc', '/run', '/var/run', '/root/.ssh'];
+// Compared against the file's real path, so each root is listed as written and
+// as resolved: on macOS /etc and /var/run are symlinks into /private.
+const FORBIDDEN_SOURCES = ['/proc', '/sys', '/dev', '/etc', '/run', '/var/run', '/root/.ssh']
+  .flatMap((p) => {
+    try { return [p, fs.realpathSync(p)]; } catch { return [p]; }
+  });
 
 /**
  * Only regular files from ordinary locations may be attached/imported. This
