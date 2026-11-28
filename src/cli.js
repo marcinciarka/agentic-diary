@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import readline from 'node:readline/promises';
 import { execFileSync } from 'node:child_process';
 import {
   Vault, VaultError, defaultVaultDir, projectRoot, checkVaultFormat, CONFIG_PATH, INSTRUCTIONS_PATH, FORMAT, VAULT_GITIGNORE,
@@ -46,6 +47,8 @@ Sync & web
 
 Setup & maintenance
   init [--key-file F]         Create a new vault and print a fresh key (or reuse the key in F)
+                              Offers to save the key to ~/.diary-key (mode 600) and points Claude Code at it
+                              [--save-key F] save to F without asking
   keygen                      Print a fresh random key (does not touch the vault)
   status                      Show vault, key and git status
   verify [--fix]              Decrypt-check every blob (--fix removes orphans/temp files)
@@ -70,6 +73,22 @@ function out(s = '') {
 
 function err(s) {
   process.stderr.write(s.endsWith('\n') ? s : s + '\n');
+}
+
+async function confirm(question, defaultYes) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // Ctrl+C / Ctrl+D close the prompt without an answer: treat that as "no", the caller still prints what to do by hand.
+  const answer = await new Promise((resolve) => {
+    rl.once('close', () => resolve(null));
+    rl.question(question).then(resolve, () => resolve(null));
+  });
+  rl.close();
+  if (answer === null) {
+    out('');
+    return false;
+  }
+  const a = answer.trim().toLowerCase();
+  return a ? a.startsWith('y') : defaultYes;
 }
 
 function expandHome(f) {
@@ -248,13 +267,41 @@ function insideProject(p, vaultDir = defaultVaultDir()) {
 const commands = {
   async init(pos, opts) {
     const dir = opts.vault || defaultVaultDir();
+    const keyFile = path.resolve(expandHome(opts['save-key'] || '~/.diary-key'));
+    // Claude Code reads env from settings.local.json; /.claude/* is gitignored apart from settings.json and skills/.
+    const settingsFile = path.join(path.dirname(dir), '.claude', 'settings.local.json');
+    let settings;
+    try {
+      settings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : {};
+    } catch (e) {
+      throw new UsageError(`Cannot parse ${settingsFile}: ${e.message}`);
+    }
+    const keyFileExists = fs.existsSync(keyFile);
+    if (opts['save-key'] && keyFileExists) throw new UsageError(`--save-key: ${keyFile} already exists`);
     const key = Vault.init(dir, opts['key-file'] ? readKeyFile(opts['key-file'], '--key-file') : generateKey());
     out(`Created a new encrypted vault in ${dir}\n\n`);
     out('Your diary key (store it in a password manager — without it the diary is unreadable):\n\n');
     out(`  ${key}\n\n`);
-    out('Then make it available to the CLI and your agent, e.g.:');
-    out(`  export DIARY_KEY='${key}'`);
-    out('or save it to a file readable only by you and set DIARY_KEY_FILE to its path.\n\n');
+    // --save-key: write without asking. Interactive: ask, default yes (no if it would overwrite). Piped: never write.
+    let save = Boolean(opts['save-key']);
+    if (!save && process.stdin.isTTY) {
+      save = await confirm(keyFileExists
+        ? `${keyFile} already exists. Overwrite it with this key? [y/N] `
+        : `Save the key to ${keyFile} (readable only by you)? [Y/n] `, !keyFileExists);
+    }
+    if (save) {
+      fs.writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
+      fs.chmodSync(keyFile, 0o600); // mode only applies when the file is created
+      out(`Saved the key to ${keyFile}.`);
+    } else {
+      out('To save it yourself, run:\n');
+      out(`  (umask 077; echo '${key}' > ${keyFile})\n`);
+    }
+    settings.env = { ...settings.env, DIARY_KEY_FILE: keyFile };
+    fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+    fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n');
+    out(`Claude Code in this project reads it via ${settingsFile} (start a new session).`);
+    out(`For your own shell, add to your profile:  export DIARY_KEY_FILE=${keyFile}\n\n`);
     out(`Time zone for "today" is ${Vault.open(dir, key).config().timezone}; change it with "diary config timezone Europe/Warsaw".`);
     out('Next: "diary install-hooks", then "diary sync" to commit the empty vault.');
   },
@@ -686,6 +733,7 @@ const OPTIONS = {
   text: { type: 'string', short: 't' },
   vault: { type: 'string' },
   'key-file': { type: 'string' },
+  'save-key': { type: 'string' },
   'old-key-file': { type: 'string' },
   'any-path': { type: 'boolean' },
   'skip-broken': { type: 'boolean' },

@@ -44,18 +44,21 @@ personal instructions. Reading it requires your key and a small local web app.
    Without it, nobody can read the diary, including you. Then clear your
    terminal scrollback, which still contains it.
 
-3. **Make the key available**, either in your shell profile:
+3. **Make the key available.** `init` offers to save the key to
+   `~/.diary-key`, readable only by you (Enter = yes; `--save-key <file>`
+   picks another file and skips the question). If you say no, it prints the
+   command to do it yourself. Either way it sets `DIARY_KEY_FILE` for Claude
+   Code in `.claude/settings.local.json`, which git ignores, so start a new
+   Claude Code session afterwards.
+
+   For the CLI in your own shell, add this to your profile:
 
    ```sh
-   export DIARY_KEY='adk1-…'
-   ```
-
-   or, preferably, in a file only you can read:
-
-   ```sh
-   umask 077; echo 'adk1-…' > ~/.diary-key
    export DIARY_KEY_FILE=~/.diary-key
    ```
+
+   Other agents see that variable only after you restart the editor. You can
+   also set the key itself with `export DIARY_KEY='adk1-…'`.
 
 4. **Set your time zone**, so "today" is your today even when an agent runs
    in UTC:

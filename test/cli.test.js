@@ -69,6 +69,37 @@ describe('init / keygen / help', () => {
     assert.match(missing.stderr, /Cannot read --key-file/);
   });
 
+  test('init --save-key writes a 600 key file, merges .claude/settings.local.json, refuses an existing file', () => {
+    const root = tmpDir();
+    const dir = path.join(root, 'vault');
+    const kf = path.join(tmpDir(), 'key');
+    const settingsFile = path.join(root, '.claude', 'settings.local.json');
+    fs.mkdirSync(path.dirname(settingsFile));
+    fs.writeFileSync(settingsFile, '{"env":{"OTHER":"1"},"x":true}');
+    const r = runCli(['init', '--save-key', kf], { vault: dir });
+    assert.equal(r.code, 0, r.stderr);
+    const k = r.stdout.match(KEY_RE)[0];
+    assert.equal(fs.readFileSync(kf, 'utf8').trim(), k);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(kf).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), { env: { OTHER: '1', DIARY_KEY_FILE: kf }, x: true });
+    const again = runCli(['init', '--save-key', kf], { vault: path.join(tmpDir(), 'w') });
+    assert.equal(again.code, 2);
+    assert.match(again.stderr, /already exists/);
+    assert.ok(!fs.existsSync(path.join(tmpDir(), 'w')));
+  });
+
+  test('init without a terminal writes no key file but prints the command and still points Claude Code at ~/.diary-key', () => {
+    const home = tmpDir();
+    const root = tmpDir();
+    const r = runCli(['init'], { vault: path.join(root, 'vault'), env: { HOME: home } });
+    assert.equal(r.code, 0, r.stderr);
+    const kf = path.join(home, '.diary-key');
+    assert.ok(!fs.existsSync(kf));
+    assert.ok(r.stdout.includes(`(umask 077; echo '${r.stdout.match(KEY_RE)[0]}' > ${kf})`));
+    const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.local.json'), 'utf8'));
+    assert.equal(settings.env.DIARY_KEY_FILE, kf);
+  });
+
   test('the --key option no longer exists anywhere (keys on the command line end up in shell history)', () => {
     const ctx = initVault();
     const k = generateKey();
