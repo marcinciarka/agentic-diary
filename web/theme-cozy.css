@@ -1,0 +1,59 @@
+/* Built-in "cozy" theme: warm paper, serif type, soft corners, more room.
+   Switch it on with:  ./diary config theme cozy
+   It only sets the theme variables from style.css, so it is also the
+   reference example for your own .diary/theme.css (docs/CUSTOMIZING.md). */
+
+:root {
+  --bg: #f6efe3;
+  --surface: #fdf8ef;
+  --sidebar: #efe5d4;
+  --text: #3a2e22;
+  --muted: #6f604f;
+  --faint: #9c8b76;
+  --border: #e4d6c1;
+  --border-strong: #d3c1a6;
+  --accent: #9a5b34;
+  --accent-text: #fffaf3;
+  --accent-weak: #f1e0cf;
+  --hover: rgba(110, 70, 30, 0.07);
+  --mark: #f7dc9a;
+  --code-bg: #efe5d4;
+  --warning-bg: #f8ead0;
+  --warning-border: #e2c58c;
+  --shadow: 0 1px 2px rgba(80, 50, 20, 0.06), 0 10px 30px rgba(80, 50, 20, 0.1);
+
+  --font-ui: var(--font-read);
+  --font-heading: var(--font-read);
+  --heading-weight: 600;
+  --ui-size: 15.5px;
+  --read-size: 19px;
+  --read-leading: 1.8;
+  --read-width: 64ch;
+  --view-width: 780px;
+  --view-padding: 48px 48px 112px;
+  --radius: 14px;
+  --page-bg-image: radial-gradient(ellipse at top left, rgba(255, 236, 200, 0.55), transparent 60%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #221b16;
+    --surface: #2a221c;
+    --sidebar: #1c1612;
+    --text: #ecdfcd;
+    --muted: #b3a08a;
+    --faint: #85735f;
+    --border: #3a2f27;
+    --border-strong: #4d3f33;
+    --accent: #d9a273;
+    --accent-text: #2a1b10;
+    --accent-weak: #3b2c21;
+    --hover: rgba(255, 220, 180, 0.06);
+    --mark: #6a4f1c;
+    --code-bg: #2f261f;
+    --warning-bg: #3a2d18;
+    --warning-border: #6e5527;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 34px rgba(0, 0, 0, 0.5);
+    --page-bg-image: radial-gradient(ellipse at top left, rgba(120, 80, 40, 0.18), transparent 60%);
+  }
+}

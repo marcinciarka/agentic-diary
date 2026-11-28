@@ -1,6 +1,7 @@
 // Text editor with live Markdown preview, image paste/drop and conflict handling.
 
 import { api } from './api.js';
+import { t } from './labels.js';
 import { h, toast, confirmDialog } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { setRenderedHtml } from './files.js';
@@ -24,21 +25,21 @@ export function mountEditor(container, opts) {
 
   const textarea = h('textarea', {
     class: 'editor-text',
-    'aria-label': 'Text of ' + basename(path),
+    'aria-label': t('editor.textOf', { name: basename(path) }),
     spellcheck: isMarkdown ? 'true' : 'false',
   });
   textarea.value = opts.text;
 
-  const preview = h('div', { class: 'editor-preview markdown', 'aria-label': 'Preview', 'aria-live': 'off' });
+  const preview = h('div', { class: 'editor-preview markdown', 'aria-label': t('editor.preview'), 'aria-live': 'off' });
   const status = h('span', { class: 'editor-status', role: 'status' });
   const conflict = h('div', { class: 'banner warning', role: 'alert', hidden: true });
 
-  const writeTab = h('button', { type: 'button', class: 'tab', 'aria-pressed': 'true', text: 'Write' });
-  const previewTab = h('button', { type: 'button', class: 'tab', 'aria-pressed': 'false', text: 'Preview' });
-  const tabs = isMarkdown ? h('div', { class: 'editor-tabs', role: 'group', 'aria-label': 'Editor view' }, writeTab, previewTab) : null;
+  const writeTab = h('button', { type: 'button', class: 'tab', 'aria-pressed': 'true', text: t('editor.write') });
+  const previewTab = h('button', { type: 'button', class: 'tab', 'aria-pressed': 'false', text: t('editor.preview') });
+  const tabs = isMarkdown ? h('div', { class: 'editor-tabs', role: 'group', 'aria-label': t('editor.view') }, writeTab, previewTab) : null;
 
-  const saveBtn = h('button', { type: 'button', class: 'btn primary', text: 'Save' });
-  const cancelBtn = h('button', { type: 'button', class: 'btn', text: 'Cancel' });
+  const saveBtn = h('button', { type: 'button', class: 'btn primary', text: t('editor.save') });
+  const cancelBtn = h('button', { type: 'button', class: 'btn', text: t('dialog.cancel') });
 
   const root = h('section', { class: 'editor' + (isMarkdown ? ' with-preview' : '') },
     h('div', { class: 'editor-head' },
@@ -47,8 +48,8 @@ export function mountEditor(container, opts) {
     conflict,
     h('div', { class: 'editor-panes' }, textarea, isMarkdown ? preview : null),
     h('p', { class: 'editor-hint' },
-      isMarkdown ? 'Paste or drop images to attach them. ' : '',
-      h('kbd', { text: navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S' }), ' saves.'),
+      isMarkdown ? t('editor.hintImages') + ' ' : '',
+      h('kbd', { text: navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S' }), ' ' + t('editor.hintSaves')),
   );
   container.replaceChildren(root);
 
@@ -63,7 +64,7 @@ export function mountEditor(container, opts) {
 
   const updateStatus = () => {
     if (saving) return;
-    status.textContent = isDirty() ? 'Unsaved changes' : '';
+    status.textContent = isDirty() ? t('editor.unsaved') : '';
     status.classList.toggle('dirty', isDirty());
   };
 
@@ -90,12 +91,12 @@ export function mountEditor(container, opts) {
     if (saving || destroyed) return false;
     if (!isDirty() && !force) {
       if (close) opts.onClose();
-      else status.textContent = 'No changes';
+      else status.textContent = t('editor.noChanges');
       return true;
     }
     saving = true;
     saveBtn.disabled = true;
-    status.textContent = 'Saving…';
+    status.textContent = t('editor.saving');
     status.classList.remove('dirty');
     const text = textarea.value;
     try {
@@ -107,7 +108,7 @@ export function mountEditor(container, opts) {
       if (res && res.entry && res.entry.rev) rev = res.entry.rev;
       conflict.hidden = true;
       saving = false;
-      status.textContent = 'Saved';
+      status.textContent = t('editor.saved');
       opts.onSaved(res && res.entry);
       if (close) opts.onClose();
       return true;
@@ -115,10 +116,10 @@ export function mountEditor(container, opts) {
       saving = false;
       if (e.status === 409 || e.status === 404) showConflict(await fileIsGone());
       else if (e.status !== 401) {
-        status.textContent = 'Not saved';
-        toast('Could not save: ' + e.message, 'error');
+        status.textContent = t('editor.notSaved');
+        toast(t('toast.saveFailed', { error: e.message }), 'error');
       } else {
-        status.textContent = 'Not saved — unlock and save again';
+        status.textContent = t('editor.notSavedLocked');
       }
       return false;
     } finally {
@@ -137,45 +138,45 @@ export function mountEditor(container, opts) {
   }
 
   function showConflict(gone = false) {
-    status.textContent = 'Not saved';
+    status.textContent = t('editor.notSaved');
     if (gone) {
-      const recreate = h('button', { type: 'button', class: 'btn primary', text: 'Save it here again' });
-      const keepGone = h('button', { type: 'button', class: 'btn', text: 'Keep editing' });
+      const recreate = h('button', { type: 'button', class: 'btn primary', text: t('editor.recreate') });
+      const keepGone = h('button', { type: 'button', class: 'btn', text: t('editor.keepEditing') });
       recreate.addEventListener('click', () => save({ force: true }));
       keepGone.addEventListener('click', () => { conflict.hidden = true; textarea.focus(); });
       conflict.replaceChildren(
-        h('p', null, h('strong', { text: 'This file was deleted or moved somewhere else' }),
-          ' (perhaps by your AI agent) after you started editing. Your version has not been saved.'),
+        h('p', null, h('strong', { text: t('editor.goneTitle') }),
+          ' ' + t('editor.conflictBody')),
         h('div', { class: 'banner-actions' }, recreate, keepGone),
       );
       conflict.hidden = false;
       return;
     }
-    const overwrite = h('button', { type: 'button', class: 'btn danger', text: 'Overwrite with my version' });
-    const reload = h('button', { type: 'button', class: 'btn', text: 'Discard mine, load theirs' });
-    const keep = h('button', { type: 'button', class: 'btn', text: 'Keep editing' });
+    const overwrite = h('button', { type: 'button', class: 'btn danger', text: t('editor.overwrite') });
+    const reload = h('button', { type: 'button', class: 'btn', text: t('editor.loadTheirs') });
+    const keep = h('button', { type: 'button', class: 'btn', text: t('editor.keepEditing') });
     overwrite.addEventListener('click', () => save({ force: true }));
     reload.addEventListener('click', async () => {
-      if (!(await confirmDialog('Discard your changes?', 'Your edits will be replaced by the version that is saved now.', { okLabel: 'Discard', danger: true }))) return;
+      if (!(await confirmDialog(t('editor.discardTitle'), t('editor.discardBody'), { okLabel: t('editor.discard'), danger: true }))) return;
       try {
         const res = await api.readFile(path);
-        const t = await res.text();
+        const latest = await res.text();
         if (destroyed) return;
         rev = res.headers.get('X-Diary-Rev') || rev;
-        savedText = t;
-        textarea.value = t;
+        savedText = latest;
+        textarea.value = latest;
         conflict.hidden = true;
         renderPreview();
         updateStatus();
-        status.textContent = 'Loaded the latest version';
+        status.textContent = t('editor.loadedLatest');
       } catch (e) {
-        if (e.status !== 401) toast('Could not load: ' + e.message, 'error');
+        if (e.status !== 401) toast(t('toast.loadFailed', { error: e.message }), 'error');
       }
     });
     keep.addEventListener('click', () => { conflict.hidden = true; textarea.focus(); });
     conflict.replaceChildren(
-      h('p', null, h('strong', { text: 'This file was changed somewhere else' }),
-        ' (perhaps by your AI agent) after you started editing. Your version has not been saved.'),
+      h('p', null, h('strong', { text: t('editor.changedTitle') }),
+        ' ' + t('editor.conflictBody')),
       h('div', { class: 'banner-actions' }, overwrite, reload, keep),
     );
     conflict.hidden = false;
@@ -183,7 +184,7 @@ export function mountEditor(container, opts) {
 
   saveBtn.addEventListener('click', () => save({ close: true }));
   cancelBtn.addEventListener('click', async () => {
-    if (isDirty() && !(await confirmDialog('Discard unsaved changes?', 'Your edits to ' + basename(path) + ' will be lost.', { okLabel: 'Discard', danger: true }))) return;
+    if (isDirty() && !(await confirmDialog(t('editor.discardUnsavedTitle'), t('editor.discardUnsavedBody', { name: basename(path) }), { okLabel: t('editor.discard'), danger: true }))) return;
     savedText = textarea.value;
     opts.onClose();
   });
@@ -192,7 +193,7 @@ export function mountEditor(container, opts) {
   const folder = dirname(path);
 
   async function uploadAttachment(file) {
-    if (file.size > MAX_UPLOAD) throw new Error(`${file.name || 'File'} is larger than 50 MB`);
+    if (file.size > MAX_UPLOAD) throw new Error(t('error.tooLarge', { name: file.name || t('upload.file') }));
     const first = attachmentName(file.name, file.type); // e.g. pasted-20261128-021502.png
     const dot = first.lastIndexOf('.');
     const stem = first.slice(0, dot);
@@ -207,7 +208,7 @@ export function mountEditor(container, opts) {
         name = `${stem}-${n}${ext}`; // keeps the timestamp: pasted-20261128-021502-1.png
       }
     }
-    throw new Error('Could not find a free file name');
+    throw new Error(t('error.noFreeName'));
   }
 
   // Replace the first occurrence of `marker` (if the user has not deleted it)
@@ -236,7 +237,7 @@ export function mountEditor(container, opts) {
     const after = v[end] === '\n' ? '' : '\n';
     textarea.setRangeText(before + items.map((it) => it.marker).join('\n\n') + after, start, end, 'end');
     textarea.dispatchEvent(new Event('input'));
-    status.textContent = files.length === 1 ? 'Uploading…' : `Uploading ${files.length} files…`;
+    status.textContent = t('editor.uploading', { count: files.length });
 
     (async () => {
       let ok = 0;
@@ -249,17 +250,17 @@ export function mountEditor(container, opts) {
           if (destroyed) continue;
           const isImage = /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(f.type);
           if (!replaceMarker(it.marker, isImage ? `![](${name})` : `[${name}](${name})`)) {
-            toast(`Saved ${name} (the placeholder was removed, so no link was added)`);
+            toast(t('toast.savedNoLink', { name }));
           }
         } catch (e) {
           if (!destroyed) replaceMarker(it.marker, '');
-          if (e.status !== 401) failed.push(`${f.name || 'file'}: ${e.message}`);
+          if (e.status !== 401) failed.push(`${f.name || t('upload.file')}: ${e.message}`);
         }
       }
       if (destroyed) return;
       if (ok) opts.onUploaded();
-      if (failed.length) toast('Upload failed: ' + failed.join('; '), 'error');
-      else if (ok) toast(ok === 1 ? 'Attached 1 file' : `Attached ${ok} files`);
+      if (failed.length) toast(t('toast.uploadFailed', { error: failed.join('; ') }), 'error');
+      else if (ok) toast(t('toast.attached', { count: ok }));
       status.textContent = '';
       updateStatus();
     })();

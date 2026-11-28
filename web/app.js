@@ -5,6 +5,8 @@ import { loadImage, setRenderedHtml, downloadFile, revokeAll } from './files.js'
 import { h, toast, clearToast, promptDialog, confirmDialog, choiceDialog, closeDialog,
   formatDate, formatRelative, formatSize } from './dom.js';
 import { renderMarkdown } from './markdown.js';
+import { t } from './labels.js';
+import { loadCustomization, clearCustomization, CUSTOM_PATHS } from './customize.js';
 import { mountEditor } from './editor.js';
 import { basename, dirname, joinPath, stripExt, normalizePath, resolveRef, hashFor, fileUrl,
   parseHash, fileKind, isEditable, guessMime, cleanUploadName, safeImageType } from './paths.js';
@@ -29,6 +31,7 @@ const state = {
   lastSessionCheck: 0,
   live: null,            // AbortController of the live-update stream
   shown: null,           // {path, keys, els} of the file on screen, to find what changed
+  customRevs: null,      // revisions of CUSTOM_PATHS last applied, to notice any change (also our own saves)
 };
 
 // Tabs of this app tell each other when the diary is locked.
@@ -94,15 +97,16 @@ async function enterApp() {
   $('unlock-error').textContent = '';
   try {
     await loadTree();
+    await applyCustomization();
   } catch (e) {
-    if (e.status !== 401) toast('Could not load the diary: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.loadDiaryFailed', { error: e.message }), 'error');
     return;
   }
   startLive();
   if (state.resumeEditor && state.editor) {
     state.resumeEditor = false;
     renderTree();
-    toast('Unlocked. Your unsaved changes are still here — save again.');
+    toast(t('toast.unlockedResume'));
     state.editor.focus();
     return;
   }
@@ -120,12 +124,15 @@ function handleUnauthorized() {
   } else {
     wipe({ keepHash: true });
   }
-  showUnlock('Your session ended. Unlock to continue.');
+  showUnlock(t('unlock.sessionEnded'));
 }
 
 /** Forget everything decrypted that we hold in memory. */
 function wipe({ keepHash = false } = {}) {
   stopLive();
+  clearCustomization();
+  state.customRevs = null;
+  applyStaticLabels();
   state.shown = null;
   if (state.editor) { state.editor.destroy(); state.editor = null; }
   if (state.searchAbort) state.searchAbort.abort();
@@ -148,12 +155,40 @@ function wipe({ keepHash = false } = {}) {
 
 async function lock() {
   if (state.editor && state.editor.isDirty() &&
-      !(await confirmDialog('Lock with unsaved changes?', 'Your unsaved edits will be lost.', { okLabel: 'Discard and lock', danger: true }))) return;
-  try { await api.lock(); } catch (e) { if (e.status !== 401 && e.status !== 0) { toast('Could not lock: ' + e.message, 'error'); } }
+      !(await confirmDialog(t('lock.unsavedTitle'), t('lock.unsavedBody'), { okLabel: t('lock.discardAndLock'), danger: true }))) return;
+  try { await api.lock(); } catch (e) { if (e.status !== 401 && e.status !== 0) { toast(t('toast.lockFailed', { error: e.message }), 'error'); } }
   clearToken();   // the local token is gone either way
   try { lockChannel?.postMessage('lock'); } catch { /* ignore */ }
   wipe();
   showUnlock();
+}
+
+/** Load .diary theme/labels/config and apply them. Only a 401 propagates. */
+async function applyCustomization() {
+  let labelsError = null;
+  state.customRevs = CUSTOM_PATHS.map((p) => state.byPath.get(p)?.rev);
+  try {
+    ({ labelsError } = await loadCustomization((p) => state.byPath.get(p)?.kind === 'file'));
+  } catch (e) {
+    if (e.status === 401) throw e;
+    console.warn('[diary] customisation not loaded:', e);
+  }
+  applyStaticLabels();
+  if (labelsError) toast(t('toast.labelsInvalid', { error: labelsError }), 'error');
+}
+
+/**
+ * Fill the static text of index.html from the labels: data-label sets the
+ * text, data-label-attr="attr:key;attr:key" sets attributes.
+ */
+function applyStaticLabels() {
+  for (const el of document.querySelectorAll('[data-label]')) el.textContent = t(el.dataset.label);
+  for (const el of document.querySelectorAll('[data-label-attr]')) {
+    for (const pair of el.dataset.labelAttr.split(';')) {
+      const [attr, key] = pair.split(':');
+      el.setAttribute(attr, t(key));
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -226,7 +261,7 @@ function renderTree() {
   const scroll = $('sidebar').scrollTop;
   const root = state.children.get('');
   if (!root || (!root.folders.length && !root.files.length)) {
-    nav.replaceChildren(h('p', { class: 'tree-empty', text: 'No entries yet.' }));
+    nav.replaceChildren(h('p', { class: 'tree-empty', text: t('tree.empty') }));
     return;
   }
   nav.replaceChildren(buildTreeList(''));
@@ -247,7 +282,7 @@ function buildTreeList(folder) {
     const settings = p === SETTINGS;
     const toggle = h('button', {
       type: 'button', class: 'tree-toggle', 'aria-expanded': String(open),
-      'aria-label': (open ? 'Collapse ' : 'Expand ') + basename(p),
+      'aria-label': t(open ? 'tree.collapse' : 'tree.expand', { name: basename(p) }),
     });
     toggle.append(chevron());
     toggle.addEventListener('click', () => {
@@ -260,7 +295,7 @@ function buildTreeList(folder) {
       href: hashFor(p, true),
       class: 'tree-link folder' + (settings ? ' settings' : ''),
       'aria-current': active === p ? 'page' : null,
-      text: settings ? '⚙ .diary (settings)' : basename(p),
+      text: settings ? t('tree.settings') : basename(p),
     });
     const li = h('li', { class: settings ? 'tree-settings' : null },
       h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p }, toggle, link));
@@ -318,7 +353,7 @@ async function onHashChange() {
   if (state.editor && state.editor.isDirty()) {
     const target = next;
     history.replaceState(null, '', state.currentHash || '#/');
-    const ok = await confirmDialog('Leave without saving?', 'You have unsaved changes in this entry.', { okLabel: 'Discard changes', danger: true });
+    const ok = await confirmDialog(t('leave.title'), t('leave.body'), { okLabel: t('leave.discard'), danger: true });
     if (!ok) return;
     state.editor.markClean();
     history.pushState(null, '', target);
@@ -347,9 +382,9 @@ async function render() {
   } catch (e) {
     if (token !== state.renderToken || e.status === 401) return;
     main.replaceChildren(h('section', { class: 'view' },
-      h('h1', { class: 'view-title', text: e.status === 404 ? 'Not found' : 'Something went wrong' }),
-      h('p', { class: 'muted', text: e.status === 404 ? 'This file or folder does not exist (any more).' : e.message }),
-      h('p', null, h('a', { href: '#/', text: 'Back to recent entries' }))));
+      h('h1', { class: 'view-title', text: e.status === 404 ? t('error.notFoundTitle') : t('error.somethingWrong') }),
+      h('p', { class: 'muted', text: e.status === 404 ? t('error.notFoundBody') : e.message }),
+      h('p', null, h('a', { href: '#/', text: t('error.backToRecent') }))));
   }
   if (token === state.renderToken && !(route.type === 'file' && route.edit)) {
     main.scrollTop = 0;
@@ -359,22 +394,22 @@ async function render() {
 // Entry names are private: keep them out of the window title (and thus out of
 // browser history, task switchers and screen sharing previews).
 function setTitle() {
-  document.title = 'Diary';
+  document.title = t('app.title');
 }
 
 // ---------------------------------------------------------------------------
 // Views
 
 function breadcrumb(path, { isFolder: folder = false } = {}) {
-  const nav = h('nav', { class: 'breadcrumb', 'aria-label': 'Location' });
+  const nav = h('nav', { class: 'breadcrumb', 'aria-label': t('breadcrumb.label') });
   const ol = h('ol');
-  ol.append(h('li', null, h('a', { href: '#/', text: 'Diary' })));
+  ol.append(h('li', null, h('a', { href: '#/', text: t('app.title') })));
   const segs = path ? path.split('/') : [];
   let acc = '';
   segs.forEach((s, i) => {
     acc = acc ? acc + '/' + s : s;
     const last = i === segs.length - 1;
-    const label = acc === SETTINGS ? '⚙ .diary' : s;
+    const label = acc === SETTINGS ? t('breadcrumb.settings') : s;
     if (last) ol.append(h('li', { 'aria-current': 'page' }, h('span', { text: label })));
     else ol.append(h('li', null, h('a', { href: hashFor(acc, true), text: label })));
   });
@@ -389,11 +424,11 @@ function renderRecent(main) {
     .filter((e) => e.kind === 'file' && !e.path.startsWith(SETTINGS + '/') && fileKind(e.path, e.mime) === 'markdown')
     .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))
     .slice(0, 30);
-  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: 'Recent entries' }));
+  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: t('recent.title') }));
   if (!files.length) {
     view.append(h('div', { class: 'empty' },
-      h('p', { text: 'Your diary is empty.' }),
-      h('p', { class: 'muted', text: 'Press “Today” to write your first entry.' })));
+      h('p', { text: t('recent.empty') }),
+      h('p', { class: 'muted', text: t('recent.emptyHint') })));
   } else {
     view.append(h('ul', { class: 'entry-list' }, files.map((e) => entryItem(e, true))));
   }
@@ -428,20 +463,20 @@ function renderFolder(main, path) {
   const view = h('section', { class: 'view' },
     breadcrumb(path, { isFolder: true }),
     h('div', { class: 'view-head' },
-      h('h1', { class: 'view-title', text: path === SETTINGS ? '⚙ Settings (.diary)' : basename(path) }),
+      h('h1', { class: 'view-title', text: path === SETTINGS ? t('folder.settingsTitle') : basename(path) }),
       h('div', { class: 'view-actions' },
-        actionButton('New entry here', () => newEntry(path)),
-        actionButton('Upload here', () => pickUpload(path)),
-        actionButton('Rename / move', () => moveItem(path, true)),
-        actionButton('Delete', () => deleteItem(path, true), 'danger-text'))));
+        actionButton(t('folder.newEntry'), () => newEntry(path)),
+        actionButton(t('folder.upload'), () => pickUpload(path)),
+        actionButton(t('action.move'), () => moveItem(path, true)),
+        actionButton(t('action.delete'), () => deleteItem(path, true), 'danger-text'))));
   if (path === SETTINGS) {
-    view.append(h('p', { class: 'muted intro', text: 'Settings for your diary. instructions.md holds your personal instructions for the AI agent; config.json holds diary settings.' }));
+    view.append(h('p', { class: 'muted intro', text: t('folder.settingsIntro') }));
   }
   if (!c.folders.length && !c.files.length) {
-    view.append(h('p', { class: 'empty muted', text: 'This folder is empty.' }));
+    view.append(h('p', { class: 'empty muted', text: t('folder.empty') }));
   }
   if (c.folders.length) {
-    view.append(h('h2', { class: 'section-title', text: 'Folders' }),
+    view.append(h('h2', { class: 'section-title', text: t('folder.folders') }),
       h('ul', { class: 'folder-list' }, c.folders.map((p) => h('li', null,
         h('a', { href: hashFor(p, true), class: 'folder-link' },
           h('span', { class: 'folder-glyph', 'aria-hidden': 'true' }),
@@ -449,11 +484,11 @@ function renderFolder(main, path) {
           h('span', { class: 'entry-date', text: countLabel(p) }))))));
   }
   if (others.length) {
-    view.append(h('h2', { class: 'section-title', text: 'Entries & files' }),
+    view.append(h('h2', { class: 'section-title', text: t('folder.entries') }),
       h('ul', { class: 'entry-list' }, others.map((p) => entryItem(state.byPath.get(p), false))));
   }
   if (images.length) {
-    view.append(h('h2', { class: 'section-title', text: 'Images' }),
+    view.append(h('h2', { class: 'section-title', text: t('folder.images') }),
       h('ul', { class: 'thumbs' }, images.map((p) => h('li', null,
         h('a', { href: hashFor(p), class: 'thumb' },
           thumbImage(p),
@@ -478,12 +513,12 @@ function countLabel(folder) {
   const c = state.children.get(folder);
   if (!c) return '';
   const n = c.folders.length + c.files.length;
-  return n === 1 ? '1 item' : n + ' items';
+  return t('items', { count: n });
 }
 
 function fileHeader(path, entry, kind, extraActions = []) {
   const meta = [];
-  if (entry && entry.updated) meta.push('Updated ' + formatDate(entry.updated, true));
+  if (entry && entry.updated) meta.push(t('file.updated', { date: formatDate(entry.updated, true) }));
   if (entry && Number.isFinite(entry.size) && kind !== 'markdown') meta.push(formatSize(entry.size));
   return h('header', { class: 'file-head' },
     breadcrumb(path),
@@ -491,8 +526,8 @@ function fileHeader(path, entry, kind, extraActions = []) {
       h('p', { class: 'file-meta', text: meta.join(' · ') }),
       h('div', { class: 'view-actions' },
         extraActions,
-        actionButton('Rename / move', () => moveItem(path, false)),
-        actionButton('Delete', () => deleteItem(path, false), 'danger-text'))));
+        actionButton(t('action.move'), () => moveItem(path, false)),
+        actionButton(t('action.delete'), () => deleteItem(path, false), 'danger-text'))));
 }
 
 function linkResolvers(path) {
@@ -507,17 +542,17 @@ function linkResolvers(path) {
         return null;
       }
       if (url.startsWith('#')) return null; // in-page anchors have no meaning with hash routing
-      const t = resolveRef(folder, url);
-      if (!t) return null;
-      const folderTarget = t.folder || isFolder(t.path);
-      return { href: hashFor(t.path, folderTarget), external: false };
+      const target = resolveRef(folder, url);
+      if (!target) return null;
+      const folderTarget = target.folder || isFolder(target.path);
+      return { href: hashFor(target.path, folderTarget), external: false };
     },
     resolveImage(url) {
-      const t = resolveRef(folder, url);
-      if (!t || !t.path || t.folder) return null;
+      const target = resolveRef(folder, url);
+      if (!target || !target.path || target.folder) return null;
       // Only allow-listed raster images are shown inline (never SVG).
-      if (!safeImageType(t.path, state.byPath.get(t.path)?.mime)) return null;
-      return fileUrl(t.path);
+      if (!safeImageType(target.path, state.byPath.get(target.path)?.mime)) return null;
+      return fileUrl(target.path);
     },
   };
 }
@@ -533,7 +568,7 @@ async function renderFile(main, path, token, { quiet = false } = {}) {
   if (entry && entry.kind === 'folder') { navigate(hashFor(path, true)); return; }
   const kind = fileKind(path, entry?.mime);
   setTitle();
-  const editBtn = isEditable(kind) ? actionButton('Edit', () => navigate(hashFor(path) + '?edit'), 'primary') : null;
+  const editBtn = isEditable(kind) ? actionButton(t('file.edit'), () => navigate(hashFor(path) + '?edit'), 'primary') : null;
   const header = fileHeader(path, entry, kind, editBtn ? [editBtn] : []);
   const view = h('article', { class: 'view file-view kind-' + kind });
 
@@ -544,14 +579,14 @@ async function renderFile(main, path, token, { quiet = false } = {}) {
     main.replaceChildren(view);
     state.shown = { path, keys: [entry?.rev], els: [fig] };
     loadImage(img, path, entry?.rev, entry?.mime, () => {
-      if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: 'This image could not be displayed.' }));
+      if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: t('file.imageBroken') }));
     });
     return;
   }
   if (kind === 'other') {
     view.append(header, h('div', { class: 'download-card' },
-      h('p', { text: 'This file cannot be shown here.' }),
-      actionButton('Download ' + basename(path), () => download(path), 'primary')));
+      h('p', { text: t('file.cannotShow') }),
+      actionButton(t('file.download', { name: basename(path) }), () => download(path), 'primary')));
     main.replaceChildren(view);
     return;
   }
@@ -565,7 +600,7 @@ async function renderFile(main, path, token, { quiet = false } = {}) {
     const body = h('div', { class: 'markdown' });
     setRenderedHtml(body, html, metaOf);
     shown = { path, keys: markdownBlockKeys(html), els: blocksOf(body) };
-    if (!text.trim()) body.append(h('p', { class: 'muted', text: 'This entry is empty.' }));
+    if (!text.trim()) body.append(h('p', { class: 'muted', text: t('file.empty') }));
     view.append(header, body);
   } else {
     let shownText = text;
@@ -614,7 +649,7 @@ async function download(path) {
   try {
     await downloadFile(path, basename(path));
   } catch (e) {
-    if (e.status !== 401) toast('Could not download: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.downloadFailed', { error: e.message }), 'error');
   }
 }
 
@@ -685,7 +720,11 @@ async function refreshFromServer() {
     if (!old || old.kind !== e.kind || (e.kind === 'file' && old.rev !== e.rev)) changed.add(p);
   }
   for (const p of before.keys()) if (!state.byPath.has(p)) removed.add(p);
-  if (!changed.size && !removed.size) return;
+  // Compared with what was last applied, not with `before`: our own saves in
+  // the web editor already updated state.byPath, but still need applying.
+  const customChanged = CUSTOM_PATHS.some((p, i) => state.byPath.get(p)?.rev !== state.customRevs?.[i]);
+  if (!changed.size && !removed.size && !customChanged) return;
+  if (customChanged) await applyCustomization();
   renderTree();
   // Light up each changed row, or its nearest visible folder when collapsed.
   for (const p of changed) {
@@ -693,6 +732,16 @@ async function refreshFromServer() {
       const row = document.querySelector(`#tree .tree-row[data-path="${CSS.escape(q)}"]`);
       if (row) { flash(row); break; }
     }
+  }
+  if (customChanged) {
+    // New labels or locale: redraw the view, but never under an open editor
+    // (it picks them up on the next navigation).
+    if (state.route.type === 'file' && state.route.edit) return;
+    const main = $('main');
+    const scroll = main.scrollTop;
+    await render();
+    main.scrollTop = scroll;
+    return;
   }
   await refreshMain(changed, removed);
 }
@@ -714,8 +763,8 @@ async function refreshMain(changed, removed) {
   } else if (r.type === 'file') {
     if (r.edit) {
       // Never reload under the user's cursor; the editor's own conflict check runs on save.
-      if (removed.has(r.path)) toast('This file was moved or deleted elsewhere.', 'error');
-      else if (changed.has(r.path)) toast('This entry was changed elsewhere. Saving will ask which version to keep.');
+      if (removed.has(r.path)) toast(t('live.goneWhileEditing'), 'error');
+      else if (changed.has(r.path)) toast(t('live.changedWhileEditing'));
       return;
     }
     if (removed.has(r.path)) { render(); return; }
@@ -792,14 +841,14 @@ async function renderSearch(main, q, token) {
   setTitle();
   const input = $('search-input');
   if (document.activeElement !== input) input.value = q;
-  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: 'Search' }));
+  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: t('search.title') }));
   main.replaceChildren(view);
   q = q.trim();
   if (!q) {
-    view.append(h('p', { class: 'muted', text: 'Type in the search box to search all entries.' }));
+    view.append(h('p', { class: 'muted', text: t('search.hint') }));
     return;
   }
-  const status = h('p', { class: 'muted search-status', text: 'Searching…' });
+  const status = h('p', { class: 'muted search-status', text: t('search.searching') });
   view.append(status);
   if (state.searchAbort) state.searchAbort.abort();
   const ctl = new AbortController();
@@ -819,8 +868,8 @@ async function renderSearch(main, q, token) {
     groups.get(r.path).push(r);
   }
   status.textContent = results.length
-    ? `${results.length} ${results.length === 1 ? 'match' : 'matches'} in ${groups.size} ${groups.size === 1 ? 'file' : 'files'} for “${q}”`
-    : `Nothing found for “${q}”.`;
+    ? t('search.summary', { matches: t('search.matches', { count: results.length }), files: t('search.files', { count: groups.size }), query: q })
+    : t('search.nothing', { query: q });
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const list = h('ul', { class: 'search-results' });
   for (const [path, hits] of groups) {
@@ -829,9 +878,9 @@ async function renderSearch(main, q, token) {
         h('span', { class: 'entry-name', text: displayName(path) }),
         h('span', { class: 'entry-folder', text: dirname(path) })),
       h('ul', { class: 'search-hits' }, hits.slice(0, 5).map((r) => h('li', null,
-        h('span', { class: 'search-line', text: r.line ? 'line ' + r.line : '' }),
+        h('span', { class: 'search-line', text: r.line ? t('search.line', { line: r.line }) : '' }),
         highlight(String(r.snippet || ''), terms)))),
-      hits.length > 5 ? h('p', { class: 'muted small', text: `and ${hits.length - 5} more` }) : null));
+      hits.length > 5 ? h('p', { class: 'muted small', text: t('search.more', { count: hits.length - 5 }) }) : null));
   }
   view.append(list);
 }
@@ -894,18 +943,18 @@ function todayHeading(path) {
   } catch {
     parts = new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: undefined }).formatToParts(d || new Date());
   }
-  const get = (t) => parts.find((p) => p.type === t)?.value || '';
+  const get = (type) => parts.find((p) => p.type === type)?.value || '';
   return `${get('weekday')}, ${get('day')} ${get('month')} ${get('year')}`;
 }
 
 async function openToday() {
   try {
-    const t = await api.today();
-    const path = normalizePath(t.path);
-    if (!path) throw new Error('The server returned an invalid path');
-    if (t.exists) { navigate(hashFor(path)); return; }
+    const today = await api.today();
+    const path = normalizePath(today.path);
+    if (!path) throw new Error(t('error.invalidPath'));
+    if (today.exists) { navigate(hashFor(path)); return; }
     try {
-      const heading = typeof t.heading === 'string' && t.heading.trim() ? t.heading.trim() : todayHeading(path);
+      const heading = typeof today.heading === 'string' && today.heading.trim() ? today.heading.trim() : todayHeading(path);
       await api.writeFile(path, `# ${heading}\n\n`, { contentType: 'text/markdown; charset=utf-8', createOnly: true });
     } catch (e) {
       if (e.status !== 409) throw e;
@@ -913,27 +962,27 @@ async function openToday() {
     await loadTree();
     navigate(hashFor(path) + '?edit');
   } catch (e) {
-    if (e.status !== 401) toast('Could not open today’s entry: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.todayFailed', { error: e.message }), 'error');
   }
 }
 
 function titleFromName(name) {
   const base = stripExt(basename(name)).replace(/[-_]+/g, ' ').trim();
-  if (!base) return 'Untitled';
+  if (!base) return t('entry.untitled');
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
 async function newEntry(folder = currentFolder()) {
   const prefix = folder ? folder + '/' : '';
   const value = prefix + 'untitled.md';
-  const input = await promptDialog('New entry', value, {
-    okLabel: 'Create',
-    hint: 'Path inside the diary. “.md” is added if you leave out the extension.',
+  const input = await promptDialog(t('entry.newTitle'), value, {
+    okLabel: t('dialog.create'),
+    hint: t('entry.newHint'),
     select: [prefix.length, prefix.length + 'untitled'.length],
   });
   if (input == null) return;
   let path = normalizePath(input);
-  if (!path) { toast('Please enter a valid path inside the diary.', 'error'); return; }
+  if (!path) { toast(t('entry.invalidPath'), 'error'); return; }
   if (!/\.[A-Za-z0-9]+$/.test(basename(path))) path += '.md';
   const kind = fileKind(path);
   const body = kind === 'markdown' ? `# ${titleFromName(path)}\n\n` : kind === 'json' ? '{}\n' : '';
@@ -941,8 +990,8 @@ async function newEntry(folder = currentFolder()) {
   try {
     await api.writeFile(path, body, { contentType: type, createOnly: true });
   } catch (e) {
-    if (e.status === 409) toast(`“${path}” already exists.`, 'error');
-    else if (e.status !== 401) toast('Could not create the entry: ' + e.message, 'error');
+    if (e.status === 409) toast(t('entry.exists', { path }), 'error');
+    else if (e.status !== 401) toast(t('toast.createEntryFailed', { error: e.message }), 'error');
     return;
   }
   await refreshTreeQuietly();
@@ -951,14 +1000,14 @@ async function newEntry(folder = currentFolder()) {
 
 async function newFolder() {
   const folder = currentFolder();
-  const input = await promptDialog('New folder', folder ? folder + '/' : '', { okLabel: 'Create', hint: 'Path of the new folder inside the diary.', select: [(folder ? folder.length + 1 : 0), (folder ? folder.length + 1 : 0)] });
+  const input = await promptDialog(t('newFolder.title'), folder ? folder + '/' : '', { okLabel: t('dialog.create'), hint: t('newFolder.hint'), select: [(folder ? folder.length + 1 : 0), (folder ? folder.length + 1 : 0)] });
   if (input == null) return;
   const path = normalizePath(input);
-  if (!path) { toast('Please enter a valid folder path.', 'error'); return; }
+  if (!path) { toast(t('newFolder.invalid'), 'error'); return; }
   try {
     await api.createFolder(path);
   } catch (e) {
-    if (e.status !== 401) toast('Could not create the folder: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.createFolderFailed', { error: e.message }), 'error');
     return;
   }
   await refreshTreeQuietly();
@@ -967,19 +1016,19 @@ async function newFolder() {
 }
 
 async function moveItem(path, folder) {
-  const input = await promptDialog(folder ? 'Rename or move folder' : 'Rename or move', path, {
-    okLabel: 'Move',
-    hint: 'New path inside the diary. Change the folder part to move it.',
+  const input = await promptDialog(folder ? t('move.folderTitle') : t('move.title'), path, {
+    okLabel: t('move.ok'),
+    hint: t('move.hint'),
     select: folder ? undefined : [path.length - basename(path).length, path.length - (basename(path).length - stripExt(basename(path)).length)],
   });
   if (input == null) return;
   const to = normalizePath(input);
-  if (!to) { toast('Please enter a valid path.', 'error'); return; }
+  if (!to) { toast(t('move.invalid'), 'error'); return; }
   if (to === path) return;
   try {
     await api.move(path, to);
   } catch (e) {
-    if (e.status !== 401) toast('Could not move: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.moveFailed', { error: e.message }), 'error');
     return;
   }
   // Keep expanded folders under their new names.
@@ -987,7 +1036,7 @@ async function moveItem(path, folder) {
     if (p === path || p.startsWith(path + '/')) { state.expanded.delete(p); state.expanded.add(to + p.slice(path.length)); }
   }
   await refreshTreeQuietly();
-  toast('Moved to ' + to);
+  toast(t('toast.moved', { path: to }));
   const cur = activePath();
   if (cur === path || (cur && cur.startsWith(path + '/'))) {
     const dest = to + cur.slice(path.length);
@@ -1001,20 +1050,20 @@ async function deleteItem(path, folder) {
   let message;
   if (folder) {
     const n = state.entries.filter((e) => e.path.startsWith(path + '/')).length;
-    message = n ? `The folder and everything in it (${n} ${n === 1 ? 'item' : 'items'}) will be deleted.` : 'The empty folder will be deleted.';
+    message = n ? t('delete.folderBody', { items: t('items', { count: n }) }) : t('delete.emptyFolderBody');
   } else {
-    message = `“${basename(path)}” will be deleted from the diary.`;
+    message = t('delete.fileBody', { name: basename(path) });
   }
-  const ok = await confirmDialog(folder ? `Delete folder “${basename(path)}”?` : 'Delete this file?', message, { okLabel: 'Delete', danger: true });
+  const ok = await confirmDialog(folder ? t('delete.folderTitle', { name: basename(path) }) : t('delete.fileTitle'), message, { okLabel: t('action.delete'), danger: true });
   if (!ok) return;
   try {
     if (folder) await api.deleteFolder(path); else await api.deleteFile(path);
   } catch (e) {
-    if (e.status !== 401) toast('Could not delete: ' + e.message, 'error');
+    if (e.status !== 401) toast(t('toast.deleteFailed', { error: e.message }), 'error');
     return;
   }
   await refreshTreeQuietly();
-  toast('Deleted ' + basename(path));
+  toast(t('toast.deleted', { name: basename(path) }));
   const cur = activePath();
   if (cur === path || (cur && cur.startsWith(path + '/'))) {
     const parent = dirname(path);
@@ -1038,10 +1087,10 @@ async function uploadFiles(files, folder) {
   let done = 0;
   const failed = [];
   for (const f of files) {
-    if (f.size > MAX_UPLOAD) { failed.push(`${f.name}: larger than 50 MB`); continue; }
+    if (f.size > MAX_UPLOAD) { failed.push(t('error.tooLarge', { name: f.name })); continue; }
     const name = cleanUploadName(f.name);
     let path = joinPath(folder, name);
-    toast(`Uploading ${name}…`);
+    toast(t('upload.uploading', { name }));
     const put = (p, createOnly) => api.writeFile(p, f, { contentType: f.type || 'application/octet-stream', createOnly });
     try {
       await put(path, true);
@@ -1049,10 +1098,10 @@ async function uploadFiles(files, folder) {
     } catch (e) {
       if (e.status === 401) return;
       if (e.status !== 409) { failed.push(`${name}: ${e.message}`); continue; }
-      const choice = await choiceDialog(`“${name}” already exists`, 'What should happen with the file you are uploading?', [
-        { label: 'Skip', value: 'skip' },
-        { label: 'Keep both', value: 'both' },
-        { label: 'Replace', value: 'replace', primary: true, danger: true },
+      const choice = await choiceDialog(t('upload.existsTitle', { name }), t('upload.existsBody'), [
+        { label: t('upload.skip'), value: 'skip' },
+        { label: t('upload.keepBoth'), value: 'both' },
+        { label: t('upload.replace'), value: 'replace', primary: true, danger: true },
       ]);
       try {
         if (choice === 'replace') { await put(path, false); done++; }
@@ -1074,11 +1123,11 @@ async function uploadFiles(files, folder) {
   if (state.route.type === 'folder' || state.route.type === 'recent') render();
   if (failed.length) {
     clearToast();
-    const head = done ? `${done} of ${files.length} files were uploaded.` : 'No files were uploaded.';
-    await choiceDialog(failed.length === 1 ? 'A file could not be uploaded' : `${failed.length} files could not be uploaded`,
-      head + '\n\n' + failed.join('\n'), [{ label: 'OK', value: true, primary: true }]);
+    const head = done ? t('upload.someDone', { done, total: files.length }) : t('upload.noneDone');
+    await choiceDialog(t('upload.failedTitle', { count: failed.length }),
+      head + '\n\n' + failed.join('\n'), [{ label: t('dialog.ok'), value: true, primary: true }]);
   } else if (done) {
-    toast(done === 1 ? 'Uploaded 1 file' : `Uploaded ${done} files`);
+    toast(t('upload.done', { count: done }));
   }
 }
 
@@ -1100,7 +1149,7 @@ async function recheckSession() {
     const s = await api.session();
     ok = !!(s.authenticated && s.unlocked);
   } catch { ok = false; }
-  if (!ok) lockedElsewhere('The diary was locked. Unlock to continue.');
+  if (!ok) lockedElsewhere(t('unlock.lockedElsewhere'));
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,7 +1191,7 @@ function wireUi() {
   window.addEventListener('hashchange', onHashChange);
   if (lockChannel) {
     lockChannel.addEventListener('message', (e) => {
-      if (e.data === 'lock') lockedElsewhere('The diary was locked in another tab.');
+      if (e.data === 'lock') lockedElsewhere(t('unlock.lockedInOtherTab'));
     });
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recheckSession(); });
@@ -1175,8 +1224,8 @@ function wireUi() {
       return;
     }
     if (e.key === 'Escape' && $('app').classList.contains('drawer-open')) { closeDrawer(); $('menu-btn').focus(); return; }
-    const t = e.target;
-    const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    const target = e.target;
+    const typing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
     if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !$('app').hidden && !$('dialog').open) {
       e.preventDefault();
       $('search-input').focus();

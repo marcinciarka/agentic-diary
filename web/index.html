@@ -36,26 +36,26 @@
 
 <div id="app" class="app" hidden>
   <header class="topbar">
-    <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Show folders" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
-    <a href="#/" class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>Diary</span></a>
+    <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Show folders" data-label-attr="aria-label:nav.menu" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
+    <a href="#/" class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span data-label="app.title">Diary</span></a>
     <form id="search-form" class="search" role="search">
-      <label for="search-input" class="visually-hidden">Search the diary</label>
+      <label for="search-input" class="visually-hidden" data-label="nav.searchLabel">Search the diary</label>
       <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="search-input" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+      <input id="search-input" type="search" placeholder="Search" data-label-attr="placeholder:nav.search" autocomplete="off" spellcheck="false">
     </form>
-    <nav class="actions" aria-label="Diary actions">
-      <button type="button" class="btn" id="today-btn" title="Open today's entry"><svg class="icon" aria-hidden="true"><use href="#i-today"/></svg><span class="label">Today</span></button>
-      <button type="button" class="btn" id="new-entry-btn" title="New entry"><svg class="icon" aria-hidden="true"><use href="#i-file-plus"/></svg><span class="label">New entry</span></button>
-      <button type="button" class="btn" id="new-folder-btn" title="New folder"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg><span class="label">New folder</span></button>
-      <button type="button" class="btn" id="upload-btn" title="Upload files"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span class="label">Upload</span></button>
-      <button type="button" class="btn" id="lock-btn" title="Lock the diary"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span class="label">Lock</span></button>
+    <nav class="actions" aria-label="Diary actions" data-label-attr="aria-label:nav.actions">
+      <button type="button" class="btn" id="today-btn" title="Open today’s entry" data-label-attr="title:nav.todayTitle"><svg class="icon" aria-hidden="true"><use href="#i-today"/></svg><span class="label" data-label="nav.today">Today</span></button>
+      <button type="button" class="btn" id="new-entry-btn" title="New entry" data-label-attr="title:nav.newEntry"><svg class="icon" aria-hidden="true"><use href="#i-file-plus"/></svg><span class="label" data-label="nav.newEntry">New entry</span></button>
+      <button type="button" class="btn" id="new-folder-btn" title="New folder" data-label-attr="title:nav.newFolder"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg><span class="label" data-label="nav.newFolder">New folder</span></button>
+      <button type="button" class="btn" id="upload-btn" title="Upload files" data-label-attr="title:nav.uploadTitle"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span class="label" data-label="nav.upload">Upload</span></button>
+      <button type="button" class="btn" id="lock-btn" title="Lock the diary" data-label-attr="title:nav.lockTitle"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span class="label" data-label="nav.lock">Lock</span></button>
     </nav>
     <input type="file" id="upload-input" multiple hidden>
   </header>
-  <aside id="sidebar" class="sidebar" aria-label="Folders">
+  <aside id="sidebar" class="sidebar" aria-label="Folders" data-label-attr="aria-label:nav.folders">
     <nav id="tree" class="tree"></nav>
   </aside>
-  <button type="button" class="backdrop" id="backdrop" aria-label="Close folders" tabindex="-1"></button>
+  <button type="button" class="backdrop" id="backdrop" aria-label="Close folders" data-label-attr="aria-label:nav.closeFolders" tabindex="-1"></button>
   <main id="main" class="main" tabindex="-1"></main>
 </div>
 
@@ -63,7 +63,7 @@
   <form method="dialog" id="dialog-form">
     <h2 id="dialog-title"></h2>
     <p id="dialog-message"></p>
-    <label id="dialog-label" for="dialog-input" class="visually-hidden">Value</label>
+    <label id="dialog-label" for="dialog-input" class="visually-hidden" data-label="dialog.value">Value</label>
     <input id="dialog-input" type="text" autocomplete="off" spellcheck="false">
     <p id="dialog-hint" class="dialog-hint"></p>
     <div class="dialog-buttons" id="dialog-buttons"></div>

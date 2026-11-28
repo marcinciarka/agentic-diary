@@ -3,4 +3,6 @@
 See [CLAUDE.md](CLAUDE.md) — the same rules apply to every agent (Codex,
 Gemini, Cursor, …). In short: run `./diary context` first, write only through
 the `./diary` CLI, never create plaintext copies of diary content, never reveal
-`DIARY_KEY`, and finish with `./diary sync`.
+`DIARY_KEY`, and finish with `./diary sync`. To change the web app's look or
+wording, follow [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) (`.diary/theme.css`,
+`.diary/labels.json`, `./diary config theme`), never edit `web/` or `src/`.

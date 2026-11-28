@@ -1,6 +1,7 @@
 // Thin client for the diary server's JSON API. Same origin only.
 
 import { fileUrl } from './paths.js';
+import { t } from './labels.js';
 
 export class ApiError extends Error {
   constructor(message, status, body) {
@@ -39,8 +40,8 @@ export function clearToken() {
 }
 
 export function authHeaders() {
-  const t = getToken();
-  return t ? { Authorization: 'Bearer ' + t } : {};
+  const token = getToken();
+  return token ? { Authorization: 'Bearer ' + token } : {};
 }
 
 /**
@@ -75,17 +76,17 @@ async function request(method, url, opts = {}) {
     res = await fetch(url, { method, headers, body, credentials: 'omit', cache: 'no-store', signal: opts.signal });
   } catch (e) {
     if (e && e.name === 'AbortError') throw e;
-    throw new ApiError('Cannot reach the diary server. Is `diary serve` still running?', 0);
+    throw new ApiError(t('error.unreachable'), 0);
   }
   if (res.status === 401 && !opts.allow401) {
     clearToken();
     unauthorizedHandler();
-    throw new ApiError('Your session has ended. Unlock the diary again.', 401);
+    throw new ApiError(t('error.sessionEnded'), 401);
   }
   if (!res.ok) {
     let data = {};
     try { data = await res.json(); } catch { /* not JSON */ }
-    throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data);
+    throw new ApiError(data.error || t('error.requestFailed', { status: res.status }), res.status, data);
   }
   if (opts.raw) return res;
   return res.json();
@@ -95,7 +96,7 @@ export const api = {
   session: () => request('GET', '/api/session', { allow401: true }),
   async unlock(key) {
     const res = await request('POST', '/api/unlock', { json: { key }, allow401: true });
-    if (!res || typeof res.session !== 'string' || !res.session) throw new ApiError('The server did not return a session.', 500);
+    if (!res || typeof res.session !== 'string' || !res.session) throw new ApiError(t('error.noSession'), 500);
     setToken(res.session);
     return res;
   },

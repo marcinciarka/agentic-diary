@@ -60,6 +60,11 @@ conflict with the new instruction instead of appending, and show the user the
 change. For settings use `./diary config <key> <value>`, e.g.
 `./diary config timezone Europe/Warsaw`.
 
+To change how the web app looks or what its labels say, follow
+`docs/CUSTOMIZING.md`: `./diary config theme cozy`, `.diary/theme.css` (CSS
+variables) and `.diary/labels.json` (text overrides). Read the current file
+first and write the whole file back. Never edit `web/` or `src/` for this.
+
 ## Reading
 
 Answer questions about the past with `./diary search <words>`, `./diary cat <path>`,

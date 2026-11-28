@@ -963,3 +963,13 @@ describe('live updates (/api/events)', () => {
     await until(() => st.isEnded());
   });
 });
+
+describe('themes', () => {
+  test('the built-in cozy theme is served like the app CSS', async () => {
+    const s = await start();
+    const r = await s.req('GET', '/theme-cozy.css');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-type'], 'text/css; charset=utf-8');
+    assert.match(r.headers['content-security-policy'], /script-src 'self'/);
+  });
+});

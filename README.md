@@ -136,7 +136,13 @@ the server starts locked and unlocks only in the browser.
 You get a folder tree, Today, search, a markdown editor with live preview,
 image paste or drag-and-drop, uploads, and move, rename and delete. Changes
 made elsewhere, for example by an agent through the CLI, show up live, and
-what changed is briefly highlighted. To read
+what changed is briefly highlighted.
+
+To change the look or the wording, ask your agent ("make it cozy", "call the
+Today button Dziś") or see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md). There
+is a built-in cozy theme (`./diary config theme cozy`), and your own theme and
+labels are stored encrypted in the vault, so they never conflict with
+upstream updates. To read
 from another device, use an SSH tunnel (`ssh -L 4321:127.0.0.1:4321 host`)
 rather than exposing the server.
 

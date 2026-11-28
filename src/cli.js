@@ -707,6 +707,12 @@ const commands = {
         throw new UsageError(`Unknown time zone "${val}" (use an IANA name like Europe/Warsaw).`);
       }
     }
+    if (k === 'theme') {
+      // Built-in themes are web/theme-<name>.css; owners customise further in .diary/theme.css.
+      const names = ['default', ...fs.readdirSync(path.join(projectRoot(), 'web'))
+        .map((f) => /^theme-([a-z0-9-]+)\.css$/.exec(f)?.[1]).filter(Boolean).sort()];
+      if (!names.includes(val)) throw new UsageError(`Unknown theme "${val}". Available: ${names.join(', ')}`);
+    }
     cfg[k] = val;
     v.writeFile(CONFIG_PATH, Buffer.from(JSON.stringify(cfg, null, 2) + '\n'));
     out(`Set ${k} = ${JSON.stringify(val)}`);

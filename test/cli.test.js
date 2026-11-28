@@ -590,6 +590,20 @@ describe('organising', () => {
 });
 
 describe('config', () => {
+  test('theme: built-in names only (default, cozy); anything else is refused with the list', () => {
+    const ctx = initVault();
+    for (const name of ['cozy', 'default']) {
+      const r = run(ctx, ['config', 'theme', name]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(JSON.parse(run(ctx, ['config']).stdout).theme, name);
+    }
+    for (const name of ['nope', '../x', 'Cozy']) {
+      const r = run(ctx, ['config', 'theme', name]);
+      assert.equal(r.code, 2, name);
+      assert.match(r.stderr, /Available: default, cozy/, name);
+    }
+  });
+
   test('show, set timezone (valid), reject invalid zone, set JSON values', () => {
     const ctx = initVault();
     const shown = JSON.parse(run(ctx, ['config']).stdout);

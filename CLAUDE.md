@@ -59,6 +59,11 @@ Write in the owner's voice, keep their words, do not invent details, and ask
 when something is ambiguous (which day, which folder). Confirm what you saved
 by path, without repeating private content needlessly.
 
+To change how the web app looks or what it says, write `.diary/theme.css`
+or `.diary/labels.json`, or run `./diary config theme <name>`; see
+[docs/CUSTOMIZING.md](docs/CUSTOMIZING.md). Never edit `web/` or `src/` for
+the owner's personal customisation: those files come from upstream.
+
 If no key is set, stop and tell the user to set `DIARY_KEY` (or
 `DIARY_KEY_FILE`, the path of a file containing the key). Never ask them to
 paste the key into the chat.

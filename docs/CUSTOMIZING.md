@@ -1,0 +1,135 @@
+# Customising the web app
+
+You can change how `diary serve` looks and what its buttons and messages say.
+Everything you change is stored **encrypted in your vault**, in the `.diary/`
+folder, so it syncs with your diary and never conflicts with upstream updates.
+
+The easiest way is to ask your agent ("make it cozy", "rename the Today
+button to Dziś"). This page is what it follows.
+
+> **Never edit `web/` or `src/` for personal changes.** Those files come from
+> upstream; editing them causes merge conflicts when you pull updates.
+
+An open web view picks up every change live. The unlock screen always uses
+the default look and English text, because your customisations are encrypted.
+
+## The three layers
+
+Later layers win:
+
+1. `web/style.css`: the default look.
+2. A built-in theme, chosen with `./diary config theme <name>`.
+3. Your own CSS in `.diary/theme.css`.
+
+## Built-in themes
+
+```sh
+./diary config theme cozy      # warm paper, serif type, soft corners
+./diary config theme default   # back to the default
+```
+
+`./diary config theme nope` lists the available names. Your `.diary/theme.css`
+applies on top of whichever theme is active, so you can start from `cozy` and
+adjust a few values.
+
+## Your own theme: `.diary/theme.css`
+
+Plain CSS. The supported part is setting the variables below on `:root`.
+Read the current file first (`./diary cat .diary/theme.css`; it may not exist
+yet), then write the whole file back:
+
+```sh
+./diary write .diary/theme.css <<'DIARY_EOF_3c9e71a0'
+:root {
+  --accent: #2e6b4f;
+  --radius: 12px;
+  --font-read: "Palatino", "Book Antiqua", Georgia, serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #7fc4a2;
+  }
+}
+DIARY_EOF_3c9e71a0
+```
+
+Set colours for dark mode in the `@media (prefers-color-scheme: dark)` block,
+or they will be used in both modes. Keep text readable: aim for a contrast of
+at least 4.5:1 between `--text`/`--muted` and `--bg`.
+
+### Supported variables (stable)
+
+| Variable | What it changes |
+|----------|-----------------|
+| `--bg` | Page background |
+| `--surface` | Cards, inputs, dialogs |
+| `--sidebar` | Sidebar and top bar background |
+| `--text` | Main text |
+| `--muted` | Secondary text (dates, hints) |
+| `--faint` | Least important text, icons |
+| `--border`, `--border-strong` | Lines and outlines |
+| `--accent` | Links, primary buttons, focus rings |
+| `--accent-text` | Text on accent-coloured buttons |
+| `--accent-weak` | Selected row in the sidebar |
+| `--hover` | Hover background |
+| `--danger`, `--danger-weak` | Delete buttons and errors |
+| `--warning-bg`, `--warning-border` | Warning banners |
+| `--mark` | Search highlights and the "just changed" flash |
+| `--code-bg` | Code and image placeholders |
+| `--shadow` | Shadow of dialogs and cards |
+| `--font-ui` | Font of the interface |
+| `--font-read` | Font of entries |
+| `--font-heading` | Font of headings and page titles |
+| `--font-mono` | Font of code and JSON |
+| `--heading-weight` | Boldness of headings (e.g. `600`) |
+| `--ui-size` | Base size of interface text (e.g. `15px`) |
+| `--read-size` | Size of entry text (e.g. `18px`) |
+| `--read-leading` | Line height of entry text (e.g. `1.72`) |
+| `--read-width` | Width of the entry text column (e.g. `68ch`) |
+| `--view-width` | Width of the main column |
+| `--view-padding` | Space around the main column (CSS `padding` value) |
+| `--radius` | Roundness of corners; larger panels scale with it |
+| `--page-bg-image` | Background image: gradients or `data:` URLs only |
+| `--sidebar-w` | Sidebar width |
+
+Fonts must be installed on the computer you read on. Web fonts and other
+external files are blocked on purpose, so nothing outside your machine learns
+when you read your diary.
+
+### Anything else (may need fixing after updates)
+
+Any other CSS works too, for example `.tree-link { letter-spacing: 0.02em; }`.
+Class names are not a stable contract: after an upstream update such rules
+may stop matching, and need adjusting. The variables above stay stable.
+`@import` is ignored.
+
+## Labels: `.diary/labels.json`
+
+A flat JSON object of `"key": "text"` pairs. Only the keys you list change;
+everything else keeps the default. All keys and their English defaults are in
+[`web/labels.js`](../web/labels.js).
+
+```sh
+./diary write .diary/labels.json <<'DIARY_EOF_8a41d2c7'
+{
+  "nav.today": "Dziś",
+  "recent.title": "Ostatnie wpisy",
+  "items.one": "{count} element",
+  "items.few": "{count} elementy",
+  "items.many": "{count} elementów",
+  "items.other": "{count} elementu"
+}
+DIARY_EOF_8a41d2c7
+```
+
+- `{name}` placeholders are filled in by the app; keep them in your text.
+- Text that depends on a number has plural keys: `<key>.zero`, `.one`, `.two`,
+  `.few`, `.many`, `.other`. Which ones a language uses follows its plural
+  rules. English needs `.one` and `.other`; Polish uses `.one`, `.few`,
+  `.many` and `.other`. A missing form falls back to `.other`.
+- Plural rules and dates follow the diary's locale:
+  `./diary config locale pl` (default `en-GB`).
+- Unknown keys are ignored. If the file is not valid JSON, the app shows the
+  default labels and one message saying what is wrong.
+- Error messages that come from the server stay in English.

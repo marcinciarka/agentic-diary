@@ -1,6 +1,8 @@
 // DOM helpers, modal dialogs and toasts. All user data goes through
 // textContent / setAttribute, never innerHTML.
 
+import { t } from './labels.js';
+
 export function h(tag, props, ...children) {
   const el = document.createElement(tag);
   if (props) {
@@ -98,18 +100,18 @@ function openDialog({ title, message = '', input = null, hint = '', buttons }) {
   return p;
 }
 
-export function promptDialog(title, value, { message, okLabel = 'OK', hint, select } = {}) {
+export function promptDialog(title, value, { message, okLabel = t('dialog.ok'), hint, select } = {}) {
   return openDialog({
     title, message, hint,
     input: { value, select },
-    buttons: [{ label: 'Cancel', value: null }, { label: okLabel, value: '$input', primary: true }],
+    buttons: [{ label: t('dialog.cancel'), value: null }, { label: okLabel, value: '$input', primary: true }],
   });
 }
 
-export async function confirmDialog(title, message, { okLabel = 'OK', danger = false } = {}) {
+export async function confirmDialog(title, message, { okLabel = t('dialog.ok'), danger = false } = {}) {
   const r = await openDialog({
     title, message,
-    buttons: [{ label: 'Cancel', value: null }, { label: okLabel, value: true, primary: true, danger }],
+    buttons: [{ label: t('dialog.cancel'), value: null }, { label: okLabel, value: true, primary: true, danger }],
   });
   return r === true;
 }
@@ -147,9 +149,17 @@ export function clearToast() {
 // ---------------------------------------------------------------------------
 // Formatting
 
-const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-const dateTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const timeFmt = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+let dateFmt, dateTimeFmt, timeFmt;
+
+/** Dates follow the diary's locale (config.locale), not the browser's. */
+export function setDateLocale(locale) {
+  let loc = 'en-GB';
+  try { loc = Intl.getCanonicalLocales(locale)[0] || loc; } catch { /* invalid: keep en-GB */ }
+  dateFmt = new Intl.DateTimeFormat(loc, { dateStyle: 'medium' });
+  dateTimeFmt = new Intl.DateTimeFormat(loc, { dateStyle: 'medium', timeStyle: 'short' });
+  timeFmt = new Intl.DateTimeFormat(loc, { timeStyle: 'short' });
+}
+setDateLocale('en-GB');
 
 export function formatDate(iso, withTime = false) {
   const d = new Date(iso);
@@ -163,8 +173,8 @@ export function formatRelative(iso) {
   const now = new Date();
   const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((startOf(now) - startOf(d)) / 86400000);
-  if (days === 0) return 'Today, ' + timeFmt.format(d);
-  if (days === 1) return 'Yesterday, ' + timeFmt.format(d);
+  if (days === 0) return t('date.today', { time: timeFmt.format(d) });
+  if (days === 1) return t('date.yesterday', { time: timeFmt.format(d) });
   return dateFmt.format(d);
 }
 
