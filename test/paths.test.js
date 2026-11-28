@@ -144,8 +144,7 @@ describe('stricter rules', () => {
       const name = `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
       assert.throws(() => normalizePath(`report${c}.md`), PathError, name);
       assert.throws(() => normalizePath(`dir/a${c}b/file.md`), PathError, name);
-      if (c !== '\ufeff') assert.throws(() => normalizePath(`a/b${c}`), PathError, name);
-      else assert.equal(normalizePath(`a/b${c}`), 'a/b', 'leading/trailing BOM is trimmed as whitespace, never kept');
+      assert.throws(() => normalizePath(`a/b${c}`), PathError, name);
     }
     // the classic RTL-override trick for fake extensions
     assert.throws(() => normalizePath('invoice\u202Efdp.exe'), PathError);
