@@ -2,18 +2,18 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   findBlocks, parseSpec, resolveVaultPath, parseCsv, pickPath, evaluateBlock, checkMarkdown, BlockError,
-  localDate, daysBetween, todayIn, timeMinutes, axisMinutes, LIMITS,
+  localDate, daysBetween, todayIn, timeMinutes, axisMinutes, entryDate, LIMITS,
 } from '../web/blocks.js';
 
 /** An in-memory vault for evaluateBlock. */
-function fakeIo(files = {}, { timeZone = 'UTC', now = new Date('2026-11-28T12:00:00Z') } = {}) {
+function fakeIo(files = {}, { timeZone = 'UTC', now = new Date('2026-11-28T12:00:00Z'), dailyPath } = {}) {
   const entries = Object.entries(files).map(([path, v]) => ({
     path, kind: 'file', size: typeof v === 'string' ? Buffer.byteLength(v) : v.size,
     mime: path.endsWith('.png') ? 'image/png' : path.endsWith('.svg') ? 'image/svg+xml' : 'text/plain',
     updated: typeof v === 'object' ? v.updated : '2026-01-01T00:00:00Z', rev: 'r',
   }));
   return {
-    timeZone, now,
+    timeZone, now, dailyPath,
     stat: (p) => entries.find((e) => e.path === p) || null,
     list: () => entries,
     readText: async (p) => {
@@ -272,5 +272,97 @@ describe('blocks: components', () => {
     assert.equal(res.blocks, 3);
     assert.deepEqual(res.problems.map((p) => p.line), [6, 9]);
     assert.match(res.problems[0].message, /source "nope.json" not found/);
+  });
+});
+
+describe('blocks: anchor and window', () => {
+  const ENTRY = 'journal/2026/11/2026-11-28.md';
+  const later = { now: new Date('2027-03-10T12:00:00Z') }; // "today" is far from the entry date
+
+  test('entryDate reads the date from paths that match dailyPath', () => {
+    assert.equal(entryDate(ENTRY), '2026-11-28', 'default template');
+    assert.equal(entryDate(ENTRY, 'journal/{YYYY}/{MM}/{YYYY}-{MM}-{DD}.md'), '2026-11-28');
+    assert.equal(entryDate('days/2026-11-28.md', 'days/{YYYY}-{MM}-{DD}.md'), '2026-11-28');
+    assert.equal(entryDate('log/28.11.2026 (diary).md', 'log/{DD}.{MM}.{YYYY} (diary).md'), '2026-11-28');
+    assert.equal(entryDate('journal/2026/12/2026-11-28.md'), null, 'repeated tokens must agree');
+    assert.equal(entryDate('days/2026-11-28.md'), null, 'other template');
+    assert.equal(entryDate('days/2026-02-29.md', 'days/{YYYY}-{MM}-{DD}.md'), null, 'not a real date');
+    assert.equal(entryDate('days/2028-02-29.md', 'days/{YYYY}-{MM}-{DD}.md'), '2028-02-29');
+    assert.equal(entryDate('days/2026-11-28.mdx', 'days/{YYYY}-{MM}-{DD}.md'), null);
+    assert.equal(entryDate('daysX2026-11-28.md', 'days.{YYYY}-{MM}-{DD}.md'), null, '"." in the template is literal');
+    assert.equal(entryDate('months/2026-11.md', 'months/{YYYY}-{MM}.md'), null, 'no {DD}: no date');
+  });
+
+  test('"anchor": "entry" uses the entry date for daysSince/daysUntil; default is today', async () => {
+    const io = fakeIo({}, later);
+    assert.equal((await ev({ type: 'stat', title: 't', aggregate: 'daysSince', value: '2026-11-01', anchor: 'entry' }, io, ENTRY)).value, 27);
+    assert.equal((await ev({ type: 'stat', title: 't', aggregate: 'daysSince', value: '2026-11-01' }, io, ENTRY)).value, 129);
+    assert.equal((await ev({ type: 'stat', title: 't', aggregate: 'daysSince', value: '2026-11-01', anchor: 'today' }, io, ENTRY)).value, 129);
+    assert.equal((await ev({ type: 'stat', title: 't', aggregate: 'daysUntil', value: '2026-12-24', anchor: 'entry' }, io, ENTRY)).value, 26);
+    const custom = fakeIo({}, { ...later, dailyPath: 'days/{YYYY}-{MM}-{DD}.md' });
+    assert.equal((await ev({ type: 'stat', title: 't', aggregate: 'daysSince', value: '2026-11-01', anchor: 'entry' }, custom, 'days/2026-11-03.md')).value, 2);
+  });
+
+  test('"anchor": "entry" outside a daily entry is an error', async () => {
+    await rejects({ type: 'stat', title: 't', value: 1, anchor: 'entry' }, /"anchor": "entry" only works in a daily entry \(a file matching dailyPath "journal\/\{YYYY\}\/\{MM\}\/\{YYYY\}-\{MM\}-\{DD\}\.md"\); "notes\/x\.md" is not one/, fakeIo(), 'notes/x.md');
+    await rejects({ type: 'stat', title: 't', value: 1, anchor: 'entry' }, /only works in a daily entry/, fakeIo({}, { dailyPath: 'days/{YYYY}-{MM}-{DD}.md' }), ENTRY);
+    await rejects({ type: 'stat', title: 't', value: 1, anchor: 'yesterday' }, /"anchor" must be one of: today, entry/);
+  });
+
+  test('timeline splits upcoming/past on the anchor, with "in N days" from it', async () => {
+    const data = [{ date: '2026-11-27', title: 'before' }, { date: '2026-11-29', title: 'next' }, { date: '2026-11-28', title: 'same day' }, { date: '2026-12-02', title: 'later' }];
+    const m = await ev({ type: 'timeline', title: 't', data, anchor: 'entry' }, fakeIo({}, later), ENTRY);
+    assert.deepEqual(m.upcoming.map((e) => [e.label, e.days]), [['same day', 0], ['next', 1], ['later', 4]]);
+    assert.deepEqual(m.past.map((e) => [e.label, e.days]), [['before', -1]]);
+    assert.equal(m.today, '2026-11-28');
+    const cal = await ev({ type: 'calendar', title: 't', data: [{ date: '2027-01-05' }], anchor: 'entry' }, fakeIo({}, later), ENTRY);
+    assert.equal(cal.cells.find((c) => c.today).date, '2026-11-28', 'today highlight follows the anchor');
+    const empty = await ev({ type: 'calendar', title: 't', data: [], anchor: 'entry' }, fakeIo({}, later), ENTRY);
+    assert.equal(empty.first, '2026-11-01', 'default month follows the anchor');
+  });
+
+  test('window keeps rows from anchor+from to anchor+to, inclusive, either end optional', async () => {
+    const data = ['2026-11-26', '2026-11-27', '2026-11-28', '2026-12-01', '2026-12-02', null].map((date, i) => ({ date, n: i }));
+    const io = fakeIo({}, later);
+    const rows = async (window) => (await ev({ type: 'table', title: 't', data, anchor: 'entry', window }, io, ENTRY)).rows.map((r) => r[0]);
+    assert.deepEqual(await rows({ field: 'date', from: -1, to: 3 }), ['2026-11-27', '2026-11-28', '2026-12-01']);
+    assert.deepEqual(await rows({ from: 0, to: 0 }), ['2026-11-28'], 'field defaults to "date"');
+    assert.deepEqual(await rows({ from: 4 }), ['2026-12-02']);
+    assert.deepEqual(await rows({ to: -2 }), ['2026-11-26']);
+    const today = await ev({ type: 'table', title: 't', data: [{ date: '2027-03-09' }, { date: '2027-03-12' }], window: { to: 0 } }, io, ENTRY);
+    assert.deepEqual(today.rows, [['2027-03-09']], 'default anchor is today');
+    const csv = fakeIo({ 'e.csv': 'when,what\n2026-11-29,a\n2026-12-05,b\n' }, later);
+    const tl = await ev({ type: 'timeline', title: 't', source: '/e.csv', date: 'when', label: 'what', anchor: 'entry', window: { field: 'when', from: 0, to: 3 } }, csv, ENTRY);
+    assert.deepEqual(tl.upcoming.map((e) => e.label), ['a'], 'upcoming 3 days');
+  });
+
+  test('a DST change inside the window keeps whole calendar days', async () => {
+    // Europe/Warsaw switches to summer time on 2026-03-29.
+    const io = fakeIo({}, { timeZone: 'Europe/Warsaw', now: new Date('2026-03-27T12:00:00Z') });
+    const data = [
+      { at: '2026-03-27T00:30', what: 'wall time, first day' },
+      { at: '2026-03-29T21:59:00Z', what: '03-29 23:59 local' },
+      { at: '2026-03-30T21:30:00Z', what: '03-30 23:30 local, last day' },
+      { at: '2026-03-30T22:30:00Z', what: '03-31 00:30 local, outside' },
+      { at: '2026-03-26T23:30:00Z', what: '03-27 00:30 local (winter time)' },
+      { at: '2026-03-26T22:30:00Z', what: '03-26 23:30 local, outside' },
+    ];
+    const m = await ev({ type: 'table', title: 't', data, columns: ['what'], window: { field: 'at', from: 0, to: 3 } }, io);
+    assert.deepEqual(m.rows.map((r) => r[0]), ['wall time, first day', '03-29 23:59 local', '03-30 23:30 local, last day', '03-27 00:30 local (winter time)']);
+  });
+
+  test('window is validated like other fields', async () => {
+    const data = [{ date: '2026-11-28' }];
+    await rejects({ type: 'table', title: 't', data, window: { from: 0, until: 2 } }, /unknown field "window.until"/);
+    await rejects({ type: 'table', title: 't', data, window: { from: 0.5 } }, /"window.from" must be a whole number/);
+    await rejects({ type: 'table', title: 't', data, window: { to: '3' } }, /"window.to" must be a whole number/);
+    await rejects({ type: 'table', title: 't', data, window: { from: 3, to: 1 } }, /must not be after/);
+    await rejects({ type: 'table', title: 't', data, window: {} }, /needs "from", "to" or both/);
+    await rejects({ type: 'table', title: 't', data, window: { field: 5, from: 0 } }, /"window.field" must be a field name/);
+    await rejects({ type: 'table', title: 't', data, window: [1] }, /"window" must be object/);
+    await rejects({ type: 'table', title: 't', data, window: { field: 'when', from: 0 } }, /"window.field": field "when" not found/);
+    await rejects({ type: 'table', title: 't', data: [{ date: 'soon' }], window: { from: 0 } }, /row 1, "date": "soon" is not a date/);
+    await rejects({ type: 'stat', title: 't', aggregate: 'daysSince', value: '2026-11-01', window: { from: 0 } }, /"window" needs "data" or "source"/);
+    await rejects({ type: 'gallery', title: 't', images: [], window: { from: 0 } }, /a gallery has none/);
   });
 });

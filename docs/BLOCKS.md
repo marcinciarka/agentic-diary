@@ -42,6 +42,8 @@ terminal, so it works in cloud sessions.
 | `source` | Or: a `.json` or `.csv` file in the diary. Relative to the Markdown file's folder, or to the diary root with a leading `/`. It may not leave the diary (`../../x` is an error). |
 | `path` | For JSON sources: dotted path to the array inside the file, e.g. `"days"` or `"log.entries"`. Omit when the file itself is an array. |
 | `where` | Keep only rows whose fields equal these values, e.g. `{"status": "missed"}`. |
+| `anchor` | The date the block counts from: `"today"` (default) or `"entry"`, the date of the daily entry the block is in (see below). |
+| `window` | Keep only rows whose date lies within a number of days around the anchor: `{"field": "date", "from": -1, "to": 3}` keeps yesterday up to three days ahead, both ends included. `field` defaults to `"date"`; `from` or `to` may be left out for an open end. |
 
 CSV files need a header row. Their values are strings; number fields accept
 numeric strings, and an empty cell counts as no value.
@@ -49,6 +51,22 @@ numeric strings, and an empty cell counts as no value.
 Dates are `YYYY-MM-DD`. Datetimes are `YYYY-MM-DDTHH:MM` (your local wall
 time), or with `Z` or an offset (then converted to the diary's time zone from
 `diary config timezone`). "Today" is always today in the diary's time zone.
+
+### Anchor: blocks inside daily entries
+
+Everything that compares with today (the upcoming/past split and "in 3 days"
+of a timeline, `daysSince` and `daysUntil`, the highlighted day and the
+default month of a calendar, and `window`) uses the block's **anchor**. By
+default that is today. With `"anchor": "entry"` it is the date of the daily
+entry that contains the block, read from the file's path and the `dailyPath`
+setting (`journal/2026/11/2026-11-28.md` → 28 November 2026). So a block in
+last Tuesday's entry keeps showing last Tuesday's view, and the same block can
+be copied into every day's entry. In a daily entry, a calendar without
+`month`/`year` shows the entry's month.
+
+`"anchor": "entry"` in a file that is not a daily entry is an error, and
+`diary check-blocks` reports it. If you change `dailyPath`, older entries
+under the previous pattern no longer count as daily entries.
 
 Unknown fields are errors, so a typo is reported instead of silently ignored.
 Every chart has a **Data** section (a `<details>` table of the values it
@@ -265,6 +283,29 @@ land in `memes/out/`. Optional captions in `memes/captions.json`:
 {"type": "gallery", "title": "Latest", "images": "out/*.png", "captions": "captions.json", "limit": 24}
 ```
 ````
+
+### In a daily entry
+
+Blocks to add to each daily entry (for example with
+`./diary append <today's entry>`, using the path from `./diary today --path`).
+They read `plans/events.csv` from the sample above and count from the entry's
+own date, so old entries stay as they were on that day.
+
+````markdown
+```diary
+{"type": "timeline", "title": "Next 3 days", "source": "/plans/events.csv", "kind": "kind",
+ "anchor": "entry", "window": {"from": 0, "to": 3}}
+```
+
+```diary
+{"type": "stat", "title": "Since I quit coffee", "aggregate": "daysSince", "value": "2026-10-31",
+ "anchor": "entry", "label": "the first coffee-free day was 1 November", "unit": "days"}
+```
+````
+
+`daysSince` counts whole days between the two dates. To show "day N" with the
+start date as day 1, use the day before the start as `value`, as above
+(1 November is day 1, 28 November is day 28).
 
 ## Not supported
 

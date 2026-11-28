@@ -11,7 +11,11 @@
 //   io.readText(path) -> Promise<string>
 //   io.list()         -> [{path, kind, mime, updated}]
 //   io.timeZone       -> IANA zone for "today" (the diary's time zone)
+//   io.dailyPath      -> the dailyPath setting (for "anchor": "entry")
 //   io.now            -> Date (optional, for tests)
+//
+// Every date comparison uses the block's anchor: today in the diary's time
+// zone, or with "anchor": "entry" the date of the daily entry the block is in.
 
 import { findFencedBlocks } from './markdown.js';
 import { dirname, basename, extname, resolveRef, safeImageType } from './paths.js';
@@ -41,7 +45,11 @@ export function findBlocks(markdown) {
 // ---------------------------------------------------------------------------
 // Schema
 
-const COMMON = { type: 'string', title: 'string', caption: 'string', data: 'array', source: 'string', path: 'string', where: 'object' };
+const COMMON = {
+  type: 'string', title: 'string', caption: 'string', data: 'array', source: 'string', path: 'string', where: 'object',
+  anchor: 'string', window: 'object',
+};
+const WINDOW_KEYS = ['field', 'from', 'to'];
 const SCHEMA = {
   stat: { value: 'number|string', aggregate: 'string', field: 'string', label: 'string', unit: 'string' },
   progress: { value: 'number', total: 'number', dots: 'string', categories: 'array', labels: 'object', label: 'string' },
@@ -57,6 +65,7 @@ const ENUMS = {
   aggregate: ['count', 'sum', 'last', 'daysSince', 'daysUntil'],
   axis: ['day', 'night'],
   view: ['month', 'year'],
+  anchor: ['today', 'entry'],
 };
 // Types that need rows (from data or source).
 const NEEDS_ROWS = new Set(['bar', 'line', 'ranges', 'calendar', 'timeline', 'table']);
@@ -93,6 +102,17 @@ export function parseSpec(text) {
     if (spec[k] && !spec[k].every((c) => typeof c === 'string')) fail(`"${k}" must be a list of strings`);
   }
   if (Array.isArray(spec.y) && (!spec.y.length || !spec.y.every((c) => typeof c === 'string'))) fail('"y" must be a field name or a list of field names');
+  if (spec.window) {
+    const w = spec.window;
+    for (const k of Object.keys(w)) if (!WINDOW_KEYS.includes(k)) fail(`unknown field "window.${k}" (allowed: ${WINDOW_KEYS.join(', ')})`);
+    if (w.field !== undefined && (typeof w.field !== 'string' || !w.field)) fail('"window.field" must be a field name');
+    for (const k of ['from', 'to']) {
+      if (w[k] !== undefined && !Number.isInteger(w[k])) fail(`"window.${k}" must be a whole number of days (e.g. -1, 0, 3)`);
+    }
+    if (w.from === undefined && w.to === undefined) fail('"window" needs "from", "to" or both');
+    if (w.from !== undefined && w.to !== undefined && w.from > w.to) fail('"window.from" must not be after "window.to"');
+    if (spec.type === 'gallery') fail('"window" applies to data rows; a gallery has none');
+  }
   for (const k of ['labels', 'where']) {
     if (spec[k] && !Object.values(spec[k]).every((v) => ['string', 'number', 'boolean'].includes(typeOf(v)))) fail(`"${k}" values must be strings, numbers or booleans`);
   }
@@ -201,6 +221,46 @@ function zoneParts(date, timeZone) {
   const p = {};
   for (const x of fmt.formatToParts(date)) p[x.type] = x.value;
   return { date: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
+}
+
+export const DEFAULT_DAILY_PATH = 'journal/{YYYY}/{MM}/{YYYY}-{MM}-{DD}.md';
+
+/**
+ * The date of a daily entry from its path and the dailyPath template
+ * ({YYYY}, {MM}, {DD}; a token used twice must match the same value), or null
+ * when the path is not a daily entry.
+ */
+export function entryDate(filePath, dailyPath = DEFAULT_DAILY_PATH) {
+  if (typeof dailyPath !== 'string' || !/\{DD\}/.test(dailyPath)) return null;
+  const seen = new Set();
+  const names = { YYYY: 'y', MM: 'm', DD: 'd' };
+  const re = dailyPath.split(/(\{YYYY\}|\{MM\}|\{DD\})/).map((part) => {
+    const tok = /^\{(YYYY|MM|DD)\}$/.exec(part)?.[1];
+    if (!tok) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const n = names[tok];
+    if (seen.has(n)) return `\\k<${n}>`;
+    seen.add(n);
+    return `(?<${n}>\\d{${tok === 'YYYY' ? 4 : 2}})`;
+  }).join('');
+  const m = new RegExp(`^${re}$`).exec(filePath);
+  if (!m || !m.groups.y || !m.groups.m) return null;
+  const iso = `${m.groups.y}-${m.groups.m}-${m.groups.d}`;
+  return validDate(iso) ? iso : null;
+}
+
+/** Keep rows whose `window.field` date lies within anchor+from … anchor+to (inclusive). */
+function applyWindow(rows, w, env) {
+  if (!w) return rows;
+  const field = w.field || 'date';
+  if (rows.length) fieldIn(rows, field, '"window.field"');
+  const lo = w.from === undefined ? null : addDays(env.today, w.from);
+  const hi = w.to === undefined ? null : addDays(env.today, w.to);
+  return rows.filter((r, i) => {
+    const v = r?.[field];
+    if (v === null || v === undefined || v === '') return false;
+    const d = localDate(v, env.timeZone, `row ${i + 1}, "${field}"`);
+    return (lo === null || d >= lo) && (hi === null || d <= hi);
+  });
 }
 
 /** Today's date (YYYY-MM-DD) in the diary's time zone. */
@@ -432,7 +492,8 @@ const BUILD = {
     });
     const cats = mode === 'category' ? categoryList([...byDate.values()], spec) : [];
     const view = spec.view || 'month';
-    const latest = [...byDate.keys()].sort().pop() || env.today;
+    // Default month/year: in a daily entry ("anchor": "entry") the entry's, otherwise the latest in the data.
+    const latest = spec.anchor === 'entry' ? env.today : [...byDate.keys()].sort().pop() || env.today;
     let first;
     let last;
     if (view === 'month') {
@@ -585,12 +646,24 @@ async function galleryModel(spec, filePath, io) {
 /** Parse, load and check one block. Returns the model the view draws. */
 export async function evaluateBlock(text, filePath, io) {
   const spec = parseSpec(text);
-  const env = { timeZone: io.timeZone || 'UTC', today: todayIn(io.timeZone || 'UTC', io.now || new Date()) };
+  const timeZone = io.timeZone || 'UTC';
+  let anchor;
+  if (spec.anchor === 'entry') {
+    const dailyPath = io.dailyPath || DEFAULT_DAILY_PATH;
+    anchor = entryDate(filePath, dailyPath);
+    if (!anchor) fail(`"anchor": "entry" only works in a daily entry (a file matching dailyPath "${dailyPath}"); "${filePath}" is not one`);
+  } else anchor = todayIn(timeZone, io.now || new Date());
+  // env.today is the anchor date: today, or the date of the daily entry.
+  const env = { timeZone, today: anchor };
   let model;
   if (spec.type === 'gallery') model = await galleryModel(spec, filePath, io);
   else {
-    const rows = await loadRows(spec, filePath, io);
+    let rows = await loadRows(spec, filePath, io);
     if (rows !== null && rows.length > LIMITS.rows) fail(`too many rows (${rows.length}, limit ${LIMITS.rows})`);
+    if (spec.window) {
+      if (rows === null) fail('"window" needs "data" or "source"');
+      rows = applyWindow(checkRows(rows), spec.window, env);
+    }
     model = BUILD[spec.type](spec, rows, env);
   }
   return { type: spec.type, title: spec.title, caption: spec.caption || '', today: env.today, ...model };

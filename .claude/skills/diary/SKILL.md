@@ -88,7 +88,9 @@ decrypted files into the repository.
 To show data, write a Markdown file with ```` ```diary ```` blocks (see
 `docs/BLOCKS.md` for the components and samples), keep the data in a
 `.json`/`.csv` file next to it, then run `./diary check-blocks <file>` and fix
-what it reports. You can't see the rendered page; the check can.
+what it reports. You can't see the rendered page; the check can. Blocks in a
+daily entry should usually set `"anchor": "entry"` so they count from that
+day, not from whenever the page is read.
 
 ## Reading
 

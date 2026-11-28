@@ -512,6 +512,7 @@ function thumbImage(path) {
 function blockIo(deps = new Set()) {
   return {
     timeZone: state.config.timezone || undefined,
+    dailyPath: state.config.dailyPath || undefined,
     stat: (p) => { deps.add(p); return state.byPath.get(p) || null; },
     list: () => { deps.add('*'); return [...state.byPath.values()]; },
     readText: async (p) => { deps.add(p); return (await api.readFile(p)).text(); },

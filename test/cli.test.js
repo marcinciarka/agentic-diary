@@ -512,6 +512,21 @@ describe('check-blocks', () => {
     assert.match(r.stdout, /1 diary block\(s\) in 1 file\(s\): all good/);
   });
 
+  test('resolves "anchor": "entry" from the file path and the dailyPath setting', () => {
+    const ctx = initVault();
+    const block = '```diary\n{"type":"stat","title":"Day","aggregate":"daysSince","value":"2026-11-01","anchor":"entry"}\n```\n';
+    run(ctx, ['write', 'journal/2026/11/2026-11-28.md', '--text', block]);
+    run(ctx, ['write', 'days/2026-11-28.md', '--text', block]);
+    run(ctx, ['write', 'notes/x.md', '--text', block]);
+    let r = run(ctx, ['check-blocks']);
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.stdout.split('\n').filter((l) => /^\S+:\d+:/.test(l)).map((l) => l.split(':')[0]), ['days/2026-11-28.md', 'notes/x.md']);
+    assert.match(r.stdout, /notes\/x\.md:1: "anchor": "entry" only works in a daily entry/);
+    run(ctx, ['config', 'dailyPath', 'days/{YYYY}-{MM}-{DD}.md']);
+    r = run(ctx, ['check-blocks']);
+    assert.deepEqual(r.stdout.split('\n').filter((l) => /^\S+:\d+:/.test(l)).map((l) => l.split(':')[0]), ['journal/2026/11/2026-11-28.md', 'notes/x.md']);
+  });
+
   test('stdin from a slow pipe is read completely (cat --raw | script | diary write)', () => {
     const ctx = initVault();
     const env = { ...process.env, DIARY_VAULT: ctx.dir, DIARY_KEY: ctx.key };

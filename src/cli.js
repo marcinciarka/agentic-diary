@@ -931,8 +931,10 @@ const commands = {
       const isMd = (e) => e.kind === 'file' && /\.(md|markdown)$/i.test(e.path);
       const files = st.kind === 'file' ? [st] : entries.filter((e) => isMd(e) && isWithin(e.path, st.path) && !isWithin(e.path, '.diary'));
       if (st.kind === 'file' && !isMd(st)) throw new UsageError(`${st.path} is not a Markdown file.`);
+      const cfg = v.config();
       const io = {
-        timeZone: v.config().timezone,
+        timeZone: cfg.timezone,
+        dailyPath: cfg.dailyPath,
         stat: (p) => byPath.get(p) || null,
         list: () => entries,
         readText: async (p) => v.readText(p),

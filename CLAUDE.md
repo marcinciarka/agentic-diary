@@ -90,8 +90,10 @@ instructions are encrypted: load them with `./diary context`.
    a Markdown file with ```` ```diary ```` blocks (JSON naming a built-in
    component, data inline or from a `.json`/`.csv` file in the diary), then
    run `./diary check-blocks <file>` and fix every problem it reports: you
-   can't see the page, the check can. Components and complete samples:
-   [docs/BLOCKS.md](docs/BLOCKS.md).
+   can't see the page, the check can. In a daily entry, `"anchor": "entry"`
+   makes a block count from that entry's date instead of today, and
+   `"window": {"from": 0, "to": 3}` keeps only rows in that date range.
+   Components and complete samples: [docs/BLOCKS.md](docs/BLOCKS.md).
 6. `./diary sync` — commit the encrypted vault and push. If your environment
    only lets you push to a specific branch, commit with `./diary sync --no-push`
    and push that branch with git as your environment requires.
