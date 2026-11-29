@@ -24,7 +24,7 @@
 
 <section id="unlock-screen" class="unlock" hidden>
   <form id="unlock-form" class="unlock-card" autocomplete="off">
-    <img src="/favicon.svg" alt="" class="unlock-logo" width="56" height="56">
+    <svg class="logo unlock-logo" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true" focusable="false"><rect class="logo-tile" x="2" y="2" width="60" height="60" rx="14"/><path class="logo-ink" d="M32 8v12M32 44v12"/><circle class="logo-ink" cx="32" cy="32" r="12"/><path class="logo-drop" d="M32 25.5C34.6 28.6 37 31.4 37 34.2a5 5 0 0 1-10 0C27 31.4 29.4 28.6 32 25.5z"/></svg>
     <h1>Your diary is locked</h1>
     <p class="unlock-help">Paste your diary key, or open the link printed by <code>diary serve</code> in your terminal.</p>
     <label for="unlock-key">Diary key</label>
@@ -37,7 +37,7 @@
 <div id="app" class="app" hidden>
   <header class="topbar">
     <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Show folders" data-label-attr="aria-label:nav.menu" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
-    <a href="#/" class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span data-label="app.title">Diary</span></a>
+    <a href="#/" class="brand"><svg class="logo brand-logo" viewBox="0 0 64 64" width="26" height="26" aria-hidden="true" focusable="false"><rect class="logo-tile" x="2" y="2" width="60" height="60" rx="14"/><path class="logo-ink" d="M32 8v12M32 44v12"/><circle class="logo-ink" cx="32" cy="32" r="12"/><path class="logo-drop" d="M32 25.5C34.6 28.6 37 31.4 37 34.2a5 5 0 0 1-10 0C27 31.4 29.4 28.6 32 25.5z"/></svg><span data-label="app.title">Diary</span></a>
     <form id="search-form" class="search" role="search">
       <label for="search-input" class="visually-hidden" data-label="nav.searchLabel">Search the diary</label>
       <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>

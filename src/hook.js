@@ -24,6 +24,11 @@ const ALLOWED_DIRS = new Map([
 const ROOT_FILES = new Set([
   '.gitignore', '.gitattributes', 'package.json', 'README.md', 'SECURITY.md', 'CLAUDE.md', 'AGENTS.md',
   'LICENSE', 'diary', '.claude/settings.json',
+  // README images, allowed by exact name (also in .gitignore). Any other image stays refused.
+  'docs/images/wordmark-light.png', 'docs/images/wordmark-dark.png',
+  'docs/images/hero-entry.png', 'docs/images/tracker.png', 'docs/images/theme-default.png',
+  'docs/images/theme-dark.png', 'docs/images/theme-cozy.png', 'docs/images/theme-custom.png',
+  'docs/images/labels-fr.png', 'docs/images/labels-it.png',
 ]);
 
 /** Whether a path outside the vault is a known project file (shared by the hook and `diary check`). */

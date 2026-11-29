@@ -1,9 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="10" y="6" width="44" height="52" rx="6" fill="#3b6e8f"/>
-  <rect x="10" y="6" width="9" height="52" rx="4" fill="#2c5570"/>
-  <rect x="23" y="12" width="25" height="40" rx="2" fill="#f6f3ec"/>
-  <rect x="29.5" y="31" width="12" height="10" rx="2" fill="#3b6e8f"/>
-  <path d="M31.5 31v-3a4 4 0 0 1 8 0v3" fill="none" stroke="#3b6e8f" stroke-width="2.6" stroke-linecap="round"/>
-  <circle cx="35.5" cy="35.4" r="1.5" fill="#f6f3ec"/>
-  <rect x="34.8" y="35.6" width="1.4" height="3" rx="0.7" fill="#f6f3ec"/>
+  <!-- A commit on a public branch, with a private drop of ink inside.
+       The in-app copies in index.html use the theme's colours instead. -->
+  <style>
+    .tile { fill: #f2ede3; }
+    .ink { fill: none; stroke: #23201c; stroke-width: 4.5; }
+    .drop { fill: #a65530; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #2a2622; }
+      .ink { stroke: #ece6dc; }
+      .drop { fill: #e3a07a; }
+    }
+  </style>
+  <rect class="tile" x="2" y="2" width="60" height="60" rx="14"/>
+  <path class="ink" d="M32 8v12M32 44v12"/>
+  <circle class="ink" cx="32" cy="32" r="12"/>
+  <path class="drop" d="M32 25.5C34.6 28.6 37 31.4 37 34.2a5 5 0 0 1-10 0C27 31.4 29.4 28.6 32 25.5z"/>
 </svg>

@@ -135,6 +135,9 @@ describe('.gitignore allow-list', () => {
       assert.equal(ignored(f), true, f);
     }
     for (const f of ['src/ok.js', 'docs/ok.md', 'web/icon.svg', 'web/x.css']) assert.equal(ignored(f), false, f);
+    // README screenshots are allowed by exact name only.
+    assert.equal(ignored('docs/images/hero-entry.png'), false);
+    for (const f of ['docs/images/other.png', 'docs/images/hero-entry.jpg', 'docs/hero-entry.png']) assert.equal(ignored(f), true, f);
   });
 
   test('node_modules, logs and .DS_Store are ignored', () => {

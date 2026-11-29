@@ -341,5 +341,7 @@ describe('isAllowedProjectFile', () => {
   test('refuses unknown files and wrong extensions', () => {
     for (const f of ['docs/draft.txt', 'notes.md', 'src/a.json', '.githooks/x.js', 'unknown/a.js']) assert.equal(isAllowedProjectFile(f), false, f);
     for (const f of ['src/a.js', 'README.md', '.githooks/pre-commit', 'docs/x.md']) assert.equal(isAllowedProjectFile(f), true, f);
+    for (const f of ['docs/images/other.png', 'docs/images/hero-entry.jpg', 'docs/hero-entry.png', 'images/hero-entry.png']) assert.equal(isAllowedProjectFile(f), false, f);
+    assert.equal(isAllowedProjectFile('docs/images/hero-entry.png'), true);
   });
 });

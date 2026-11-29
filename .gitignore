@@ -52,3 +52,15 @@ node_modules/
 *.zip
 .env
 .env.*
+
+# README images, by exact name. Keep in sync with ROOT_FILES in src/hook.js.
+!/docs/images/wordmark-light.png
+!/docs/images/wordmark-dark.png
+!/docs/images/hero-entry.png
+!/docs/images/tracker.png
+!/docs/images/theme-default.png
+!/docs/images/theme-dark.png
+!/docs/images/theme-cozy.png
+!/docs/images/theme-custom.png
+!/docs/images/labels-fr.png
+!/docs/images/labels-it.png

@@ -1,4 +1,7 @@
-# agentic-diary
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.png">
+  <img src="docs/images/wordmark-light.png" alt="Agentic Diary" width="360">
+</picture>
 
 A private diary that you keep in an ordinary git repository, even a public
 one. You can write to it from anywhere through an AI agent. Everything you put
@@ -10,6 +13,8 @@ personal instructions. Reading it requires your key and a small local web app.
                                                                                │
  you ◀──────────── readable, editable diary ◀── ./diary serve (localhost) ◀────┘  needs DIARY_KEY
 ```
+
+![The web app showing a daily entry with a photo and an upcoming-events timeline](docs/images/hero-entry.png)
 
 ## What you get
 
@@ -35,7 +40,8 @@ personal instructions. Reading it requires your key and a small local web app.
   phases across midnight), `calendar`, `timeline`, `gallery` and `table`. The
   data comes from `.json` or `.csv` files in the diary. Ask the agent for "a
   habit tracker for my reading" and it writes the page and the data, then
-  checks them. See [docs/BLOCKS.md](docs/BLOCKS.md).
+  checks them. See [docs/BLOCKS.md](docs/BLOCKS.md) and the
+  [reading tracker screenshot](docs/images/tracker.png).
 * **Your own scripts.** Keep scripts in the diary and run them on decrypted
   copies in a private temp dir with `diary run`. Their output goes straight
   back into the vault.
@@ -63,6 +69,23 @@ customisations. The one rule is not to edit `src/` or `web/` for personal
 changes. CLAUDE.md tells agents the same. Themes that set only the
 [documented CSS variables](docs/CUSTOMIZING.md#supported-variables-stable)
 keep working across updates. See [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md).
+
+The same page in the default look, in dark mode, with the built-in `cozy`
+theme, and with a custom `theme.css`. The logo takes its colours from the
+theme.
+
+| Default | Dark mode |
+|---------|-----------|
+| ![Default theme](docs/images/theme-default.png) | ![Default theme in dark mode](docs/images/theme-dark.png) |
+| **Cozy** | **Custom `theme.css`** |
+| ![Cozy theme](docs/images/theme-cozy.png) | ![Custom green theme with monospace headings](docs/images/theme-custom.png) |
+
+Labels and the `locale` setting change the interface text and date format.
+Your entries stay as you wrote them.
+
+| French | Italian |
+|--------|---------|
+| ![Interface in French](docs/images/labels-fr.png) | ![Interface in Italian](docs/images/labels-it.png) |
 
 ## Get your own diary
 
