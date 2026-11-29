@@ -11,22 +11,58 @@ personal instructions. Reading it requires your key and a small local web app.
  you ◀──────────── readable, editable diary ◀── ./diary serve (localhost) ◀────┘  needs DIARY_KEY
 ```
 
-* **Encrypted at rest.** AES-256-GCM, a key per blob, padded sizes and random
-  file names. The repository only holds blobs like
+## What you get
+
+* **Everything encrypted.** Entries, photos and other files, file and folder
+  names, your settings and theme, the agent's personal instructions, and your
+  own scripts and their data. AES-256-GCM, a key per blob, padded sizes and
+  random file names, so the repository only holds blobs like
   `vault/d/7f3c…e91a`. See [SECURITY.md](SECURITY.md) and
   [docs/FORMAT.md](docs/FORMAT.md).
-* **Agent-friendly.** It comes with a `diary` CLI, a [CLAUDE.md](CLAUDE.md)
-  and a `/diary` skill for Claude Code. Other agents can use
-  [AGENTS.md](AGENTS.md).
-* **Your own structure.** Create, rename and move folders however you like.
-  There's also a daily journal path you can configure.
-* **A calm web app.** Read, search, edit and upload images. It runs only on
-  your machine.
-* **Small dashboards.** Habit trackers, sleep charts, countdowns and image
-  galleries drawn from ```` ```diary ```` blocks in any Markdown file, with
-  no custom code. See [docs/BLOCKS.md](docs/BLOCKS.md).
+* **Agent-friendly.** A `diary` CLI, a [CLAUDE.md](CLAUDE.md), a `/diary`
+  skill and a session-start hook for Claude Code, and [AGENTS.md](AGENTS.md)
+  for other agents. The agent can keep "living" files in the diary and use
+  them as long-term memory.
+* **A calm web app.** Folder tree, Today, search, a Markdown editor with live
+  preview, and live updates when an agent writes. It runs only on your
+  machine.
+* **Images and files.** Paste, drag or upload photos in the web app, or hand
+  them to the agent. The web app encrypts them on upload, the agent with
+  `diary attach --move`, and entries show them inline. External images are never loaded, so nobody learns when
+  you read your diary.
+* **Built-in components.** Write a small JSON block in any Markdown file and
+  the web app draws it: `stat`, `progress`, `bar`, `line`, `ranges` (sleep
+  phases across midnight), `calendar`, `timeline`, `gallery` and `table`. The
+  data comes from `.json` or `.csv` files in the diary. Ask the agent for "a
+  habit tracker for my reading" and it writes the page and the data, then
+  checks them. See [docs/BLOCKS.md](docs/BLOCKS.md).
+* **Your own scripts.** Keep scripts in the diary and run them on decrypted
+  copies in a private temp dir with `diary run`. Their output goes straight
+  back into the vault.
+* **Your own structure.** Create, rename and move folders however you like,
+  with a configurable path for the daily journal.
 * **No dependencies.** It needs Node.js 20 or later and nothing else, so there
   is no `npm install` and no supply chain.
+
+## Make it yours and keep getting updates
+
+Everything you customise lives in the vault, encrypted, next to your entries:
+
+| What | Where | How |
+|------|-------|-----|
+| How the agent writes, who the people in your life are, where things go | `.diary/instructions.md` | web app, or `./diary settings-write .diary/instructions.md` |
+| Time zone, daily path, language, what the agent loads | `.diary/config.json` | `./diary config <key> <value>` |
+| Look of the web app | built-in theme + `.diary/theme.css` | `./diary config theme cozy`, or ask the agent ("make it cozy") |
+| Button and message texts, another language | `.diary/labels.json` | ask the agent ("call the Today button Dziś") |
+| Dashboards and trackers | any Markdown file with ```` ```diary ```` blocks | ask the agent |
+| Your own tools | scripts and data in any diary folder | `./diary run` |
+
+Upstream only changes the code (`src/`, `web/`, `docs/`) and never touches
+`vault/`, so pulling a new version doesn't conflict with your diary or your
+customisations. The one rule is not to edit `src/` or `web/` for personal
+changes. CLAUDE.md tells agents the same. Themes that set only the
+[documented CSS variables](docs/CUSTOMIZING.md#supported-variables-stable)
+keep working across updates. See [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md).
 
 ## Get your own diary
 
@@ -275,8 +311,16 @@ tell a third party when you read your diary.
 
 ## Keeping up with upstream
 
-Your diary lives only in `vault/`, which upstream never touches. To get new
-features, pull upstream changes as with any fork.
+Your diary and your customisations live only in `vault/`, which upstream
+never touches. To get new features:
+
+```sh
+git remote add upstream https://github.com/marcinciarka/agentic-diary.git   # once
+git pull upstream main
+```
+
+A copy made with **Use this template** has its own history, so the first
+pull needs `--allow-unrelated-histories`. A fork doesn't.
 
 ## Development
 
