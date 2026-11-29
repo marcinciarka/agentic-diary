@@ -206,6 +206,50 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
    For a public repository, also ask GitHub Support to purge cached views.
    Clones made before that may still hold the old history.
 
+## How this has been reviewed
+
+The cryptography uses standard primitives from Node's `node:crypto`
+(AES-256-GCM, HKDF-SHA256, `randomBytes`). How they are combined (per-blob
+keys, padding, random names) is this project's own design, and **it has not
+had an independent security audit**. The reviews so far were done by the
+author together with AI agents, in several rounds. Each finding was fixed with
+a test or documented as a limitation on this page. Before you rely on it, read
+the [What is still visible](#what-is-still-visible-to-someone-with-the-repository)
+and [Known limitations](#known-limitations) sections.
+
+What those rounds changed:
+
+* **Backend:** invisible characters and empty `--date` values are rejected in
+  paths, and `attach` refuses system locations even through symlinks (it used
+  to be possible to reach `/etc` through macOS `/private/etc`).
+* **Web app:** SVG files are served only as downloads, never as same-origin
+  blobs. Autolinking runs in linear time and paste and upload got safer.
+  Search words stay out of the URL and the tab title is always "Diary", so
+  neither lands in browser history. Locking in one tab locks every tab, and
+  DNS prefetch is off.
+* **Sizes:** every data blob is padded to at least 4 KiB, so short notes all
+  look the same.
+* **Prompt injection:** writes to `.diary/` (your instructions, theme,
+  labels) need `settings-write`, which always asks you. Data blocks can't
+  read `.diary/`, and the Delete and Discard buttons can't be relabelled.
+* **Accidental plaintext:** the commit guard allows only known file types
+  per folder, `diary check` in CI also checks tracked files outside the
+  vault, and the guard installs itself on the first `diary context`.
+* **Metadata:** `diary sync` sets commit dates to midnight UTC.
+* **Agent transcripts:** the default context budget went from 200 KB to
+  25 KB, and `cat` pages long files under Claude Code.
+* **`diary run`:** temp dirs are tagged with the process id, and stale ones
+  left after a crash are removed. On Linux they live in RAM (`/dev/shm`).
+* **Denial of service:** the glob matcher was rewritten to run in linear
+  time.
+* **Docs:** this page used to overstate some guarantees (blob identity
+  across commits, the key being hidden from `diary run`). Those claims were
+  corrected.
+
+Decided against, for now: decoy re-encryptions to hide which file was edited,
+a real sandbox for `diary run`, and an encrypted manifest that would hide the
+number of blobs.
+
 ## Reporting a vulnerability
 
 Please open a private security advisory on the GitHub repository rather than a
