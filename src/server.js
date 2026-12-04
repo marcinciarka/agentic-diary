@@ -100,28 +100,29 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    let tooLarge = false;
-    const declared = Number(req.headers['content-length']);
-    if (declared > limit) {
-      req.pause();
-      reject(new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`, {}, true));
-      return;
-    }
+    const tooLargeError = () => new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`, {}, true);
+    // Over the limit we keep reading and discard the rest, and answer 413 on
+    // 'end'. Closing the socket while the client is still sending makes the
+    // kernel send a RST, and the client may never see the 413.
+    let tooLarge = Number(req.headers['content-length']) > limit;
+    let aborted = false;
     req.on('data', (c) => {
+      if (aborted) return;
       size += c.length;
-      if (size > limit) {
-        if (!tooLarge) {
-          tooLarge = true;
-          chunks.length = 0;
-          // Stop reading; the socket is closed once the 413 response is sent.
+      if (size > limit) tooLarge = true;
+      if (tooLarge) {
+        chunks.length = 0;
+        if (size > 2 * limit) {
+          // Cap the discarding: stop reading; the socket is closed once the 413 is sent.
+          aborted = true;
           req.pause();
-          reject(new HttpError(413, `Upload too large (max ${Math.round(limit / 1024 / 1024)} MB).`, {}, true));
+          reject(tooLargeError());
         }
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => (tooLarge ? reject(tooLargeError()) : resolve(Buffer.concat(chunks))));
     req.on('error', reject);
   });
 }

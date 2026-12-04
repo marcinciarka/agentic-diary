@@ -888,6 +888,35 @@ describe('uploads', () => {
     assert.equal(outcome.status, 413, JSON.stringify(outcome));
   });
 
+  test('upload over 2 × 50 MB: the server stops discarding, stores nothing and stays healthy', { timeout: 60000 }, async () => {
+    const s = await start();
+    const cookie = await login(s);
+    const outcome = await new Promise((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1', port: s.port, method: 'PUT', path: '/api/file?path=huge.bin',
+        headers: { Authorization: cookie, 'X-Diary-Request': '1' },
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode }));
+      });
+      req.on('error', (e) => resolve({ error: e.code }));
+      const chunk = Buffer.alloc(1024 * 1024, 7);
+      let n = 0;
+      const write = () => {
+        while (n < 120) {
+          n++;
+          if (!req.write(chunk)) return void req.once('drain', write);
+        }
+        req.end();
+      };
+      write();
+    });
+    // The server closes before the client is done, so a reset is allowed here.
+    assert.ok(outcome.status === 413 || outcome.error, JSON.stringify(outcome));
+    assert.equal(s.vault.stat('huge.bin'), null);
+    assert.equal((await s.req('GET', '/api/tree', { cookie })).status, 200);
+  });
+
   test('an upload just below the limit works (50 MB)', { timeout: 60000 }, async () => {
     const s = await start();
     const cookie = await login(s);
