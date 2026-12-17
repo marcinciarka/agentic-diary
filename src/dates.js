@@ -64,3 +64,13 @@ export function dayInfo(config, when = new Date()) {
   const filled = tpl.replace(/\{YYYY\}/g, y).replace(/\{MM\}/g, mo).replace(/\{DD\}/g, d);
   return { date: iso, time, heading, path: filled, timeZone };
 }
+
+/** "YYYY-MM-DD HH:MM" of an ISO time in a time zone (falls back to the UTC text). */
+export function fmtTime(iso, tz) {
+  try {
+    const p = parts(new Date(iso), tz);
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  } catch {
+    return String(iso).slice(0, 16).replace('T', ' ');
+  }
+}

@@ -99,6 +99,10 @@ day, not from whenever the page is read.
 Answer questions about the past with `./diary search <words>`, `./diary cat <path>`,
 `./diary recent` and `./diary ls -r <folder>`. Quote only what is needed.
 Long files come in pages: `cat` ends with a `[truncated: ...]` line, so continue with `./diary cat <path> --offset <N>`.
+Entries are summaries. When a detail matters (a diagnosis, a dose, the
+wording of a decision) and `transcripts/` exists, check it in that day's
+transcript (`./diary search <words>`, then `./diary cat`), fix the entry if it
+lost a nuance, and never quote a transcript outside the vault.
 
 ## Request
 

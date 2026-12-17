@@ -67,6 +67,15 @@ instructions are encrypted: load them with `./diary context`.
    - organise: `./diary mkdir <folder>`, `./diary mv <from> <to>`, `./diary rm <path>`
 3. Read: `./diary today`, `./diary cat <path>`, `./diary ls [-r] [folder]`,
    `./diary tree`, `./diary recent`, `./diary search <words>`.
+
+   Entries are summaries, and summaries lose nuance. If the owner enabled
+   transcripts (`transcripts` in the settings), a `Stop` hook keeps an
+   encrypted transcript of each Claude Code conversation in `transcripts/`;
+   those are the source. Before relying on a detail from an older entry (a
+   diagnosis, a dose, the wording of a decision), check it with
+   `./diary search <words>` and, if needed, read that day's transcript with
+   `./diary cat`. If the entry or topic file lost a nuance, fix it. Never
+   quote a transcript outside the vault. See [docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md).
 4. Work on diary data with tools or scripts without plaintext in the
    repository:
    - one file in, one file out: pipe it, e.g.

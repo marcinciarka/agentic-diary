@@ -16,7 +16,10 @@ import {
 import { generateKey, DiaryKeyError, parseKey, decryptBlob } from './crypto.js';
 import { normalizePath, PathError, basename, isWithin, dirname } from './paths.js';
 import { isText, mimeFor } from './mime.js';
-import { dayInfo } from './dates.js';
+import { dayInfo, fmtTime } from './dates.js';
+import {
+  parseTranscript, renderTranscript, transcriptSettings, transcriptTarget, transcriptGlob, DEFAULT_TRANSCRIPT_PATH,
+} from './transcript.js';
 import { validateGlob, matchAny } from '../web/glob.js';
 import { checkMarkdown } from '../web/blocks.js';
 import * as git from './git.js';
@@ -60,6 +63,8 @@ Setup & maintenance
   status                      Show vault, key and git status
   verify [--fix]              Decrypt-check every blob (--fix removes orphans/temp files)
   check                       Format-only check, no key needed (used by git hook and CI)
+  transcript --hook           Save this Claude Code conversation, encrypted (Stop hook; hook JSON on stdin).
+                              No-op unless enabled: config transcripts '{"enabled": true}'
   check-blocks [path]         Check every \`\`\`diary data block (JSON, sources, fields) with file:line
   rotate-key [--skip-broken]  Re-encrypt everything with a new key (--skip-broken drops undecryptable metadata)
   recover --old-key-file F    Re-encrypt items another device wrote under an old key
@@ -211,17 +216,6 @@ function textArg(positional, opts) {
   if (!t || !t.trim()) throw new UsageError('No text given: pass it on stdin (quoted heredoc), as an argument, or with --text.');
   refusePaged(t);
   return t;
-}
-
-function fmtTime(iso, tz) {
-  try {
-    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
-  } catch {
-    return String(iso).slice(0, 16).replace('T', ' ');
-  }
 }
 
 function fmtSize(n) {
@@ -515,7 +509,8 @@ function printContext(v, opts, { emit = out, budget = Infinity } = {}) {
   const today = dayInfo(cfg);
   const days = Math.max(0, Number(opts.days ?? cfg.recentDays ?? 7) || 0);
   const pinnedGlobs = patternList(cfg.contextPinned);
-  const excludeGlobs = patternList(cfg.contextExclude);
+  // Transcripts are large and duplicate the entries: never loaded as recent files.
+  const excludeGlobs = [...patternList(cfg.contextExclude), transcriptGlob(transcriptSettings(cfg).path)];
   const cfgMax = Number.isInteger(cfg.contextMaxBytes) && cfg.contextMaxBytes > 0 ? cfg.contextMaxBytes : CONTEXT_DEFAULT_MAX_BYTES;
   const maxChars = Number(opts['max-chars'] ?? 4000);
   const limit = Number(opts.limit ?? 20);
@@ -642,6 +637,88 @@ function contextForHook(opts) {
   }
 }
 
+// ------------------------------------------------------------------ transcripts
+
+/** Where Claude Code keeps session logs (CLAUDE_CONFIG_DIR moves ~/.claude). */
+function claudeProjectsDir() {
+  return path.join(path.resolve(expandHome(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'))), 'projects');
+}
+
+/**
+ * The hook's transcript_path, only if it is a regular .jsonl file under the
+ * Claude Code projects folder (the one hidden location the CLI reads from).
+ * Returns null if the file does not exist.
+ */
+function claudeTranscriptFile(p) {
+  if (typeof p !== 'string' || !path.isAbsolute(p) || !p.endsWith('.jsonl')) {
+    throw new UsageError('transcript_path is not an absolute path to a .jsonl file; refused.');
+  }
+  let st;
+  try {
+    st = fs.lstatSync(p);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) throw new UsageError('transcript_path is not a regular file; refused.');
+  let root;
+  try {
+    root = fs.realpathSync(claudeProjectsDir());
+  } catch {
+    throw new UsageError(`transcript_path is outside ${claudeProjectsDir()}; refused.`);
+  }
+  const real = fs.realpathSync(p);
+  if (!real.startsWith(root + path.sep)) throw new UsageError(`transcript_path is outside ${root}; refused.`);
+  return real;
+}
+
+/**
+ * `transcript --hook`, for a Stop hook: save the session's transcript,
+ * encrypted, overwriting the previous version. Never fails the session and
+ * never prints content: at most one status line, errors on stderr.
+ */
+function transcriptForHook(opts) {
+  let input;
+  try {
+    input = JSON.parse(readStdin()?.toString('utf8') || 'null');
+  } catch { /* handled below */ }
+  if (!input || typeof input !== 'object') return err('transcript: no hook input on stdin; nothing saved.');
+  let v;
+  try {
+    v = openVault(opts);
+  } catch {
+    return; // locked or no vault: the session-start hook already says so
+  }
+  try {
+    const cfg = v.config();
+    const settings = transcriptSettings(cfg);
+    if (!settings.enabled) return;
+    const sessionId = input.session_id;
+    if (typeof sessionId !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(sessionId)) throw new UsageError('invalid session_id; nothing saved.');
+    const file = claudeTranscriptFile(input.transcript_path);
+    if (!file) return;
+    // Reads the whole log into memory each turn; fine up to a few hundred MB. Stream it if logs get bigger.
+    const turns = parseTranscript(fs.readFileSync(file, 'utf8'));
+    if (!turns.length) return;
+    const target = transcriptTarget(settings.path, fmtTime(turns[0].at, cfg.timezone).slice(0, 10), sessionId);
+    const data = Buffer.from(renderTranscript(turns, { sessionId, timeZone: cfg.timezone }));
+    if (v.stat(target)?.kind === 'file') {
+      const prev = v.readFile(target).data;
+      const same = prev.equals(data);
+      prev.fill(0);
+      if (same) return out(`transcript: up to date (${turns.length} turns)`);
+    }
+    v.writeFile(target, data);
+    data.fill(0);
+    out(`transcript: saved (${turns.length} turns)`);
+  } catch (e) {
+    // Only our own messages: others (JSON.parse, fs) can quote file content.
+    const known = e instanceof UsageError || e instanceof VaultError || e instanceof PathError;
+    err(`transcript: ${known ? e.message : `not saved (${e.code || e.name})`}`);
+  } finally {
+    v.close();
+  }
+}
+
 // ------------------------------------------------------------------ commands
 
 function assertSettings(p, want) {
@@ -705,6 +782,8 @@ const commands = {
     out(`For your own shell, add to your profile:  export DIARY_KEY_FILE=${keyFile}\n\n`);
     out(`Time zone for "today" is ${Vault.open(dir, key).config().timezone}; change it with "diary config timezone Europe/Warsaw".`);
     out('Next: "diary install-hooks", then "diary sync" to commit the empty vault.');
+    out(`Optional: keep encrypted transcripts of Claude Code conversations in ${DEFAULT_TRANSCRIPT_PATH.split('/')[0]}/ with`);
+    out(`  diary config transcripts '{"enabled": true}'   (see docs/TRANSCRIPTS.md)`);
   },
 
   async keygen() {
@@ -1012,6 +1091,11 @@ const commands = {
     if (res.problems.length) process.exitCode = 1;
   },
 
+  async transcript(pos, opts) {
+    if (!opts.hook || pos.length) throw new UsageError('Usage: diary transcript --hook  (run by the Claude Code Stop hook; hook JSON on stdin)');
+    transcriptForHook(opts);
+  },
+
   async 'check-blocks'(pos, opts) {
     if (pos.length > 1) throw new UsageError('Usage: diary check-blocks [path]');
     const v = openVault(opts);
@@ -1157,6 +1241,17 @@ const commands = {
     }
     if (k === 'dailyPath' && (typeof val !== 'string' || /^\.diary(\/|$)/.test(val.replace(/^\.?\/+/, '')))) {
       throw new UsageError(`dailyPath must be a path outside ${SETTINGS_DIR}/.`);
+    }
+    if (k === 'transcripts') {
+      const usage = `transcripts must be a JSON object, e.g. '{"enabled": true}' or '{"enabled": true, "path": "${DEFAULT_TRANSCRIPT_PATH}"}'.`;
+      if (!val || typeof val !== 'object' || Array.isArray(val) || typeof val.enabled !== 'boolean') throw new UsageError(usage);
+      if (Object.keys(val).some((x) => x !== 'enabled' && x !== 'path')) throw new UsageError(usage);
+      if (val.path !== undefined) {
+        if (typeof val.path !== 'string' || !val.path.includes('{session}')) {
+          throw new UsageError('transcripts.path must contain {session}, so that each conversation gets its own file.');
+        }
+        transcriptTarget(val.path, '2000-01-01', '00000000'); // throws on a bad or .diary/ path
+      }
     }
     if (k === 'theme') {
       // Built-in themes are web/theme-<name>.css; owners customise further in .diary/theme.css.

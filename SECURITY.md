@@ -92,6 +92,19 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   and large outputs in `tool-results/` next to them. The `cleanupPeriodDays`
   setting in Claude Code controls how long they are kept. Logs of cloud
   sessions are outside this tool's control.
+* **Diary transcripts** (off by default, see
+  [docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md)): when enabled, a `Stop` hook
+  runs `diary transcript --hook` after every Claude Code turn. It reads the
+  session log named in the hook input, and only if that is a regular
+  `.jsonl` file under `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects/`)
+  after resolving symlinks. This is the only hidden location the CLI reads
+  from. It parses the log in memory, keeps only what you typed and Claude's
+  visible replies (tool calls and tool output, which hold decrypted diary
+  text, are dropped), and writes it straight into the vault, encrypted. It
+  writes no plaintext to disk, starts no other program, prints only a status
+  line and never quotes the log in error messages. A transcript holds
+  everything you said in the session, including things you chose not to put
+  in an entry: delete it with `diary rm` if you don't want it kept.
 * **Cloud agent sessions** (e.g. Claude Code on the web or mobile): the key is
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)

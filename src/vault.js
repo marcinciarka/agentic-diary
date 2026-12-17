@@ -25,6 +25,7 @@ import {
 } from './crypto.js';
 import { normalizePath, dirname, basename, isWithin, ancestors, PathError } from './paths.js';
 import { mimeFor, isText } from './mime.js';
+import { DEFAULT_TRANSCRIPT_PATH } from './transcript.js';
 
 export const FORMAT = { format: 'agentic-diary', version: 1 };
 export const SETTINGS_DIR = '.diary';
@@ -107,6 +108,7 @@ function defaultConfig() {
     timezone,
     locale: 'en-GB',
     recentDays: 7,
+    transcripts: { enabled: false, path: DEFAULT_TRANSCRIPT_PATH },
   };
 }
 

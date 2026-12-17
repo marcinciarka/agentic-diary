@@ -16,6 +16,7 @@
       "Bash(./diary recent)",
       "Bash(./diary recent:*)",
       "Bash(./diary search:*)",
+      "Bash(./diary transcript --hook)",
       "Bash(./diary check-blocks)",
       "Bash(./diary check-blocks:*)",
       "Bash(./diary mkdir:*)",
@@ -40,6 +41,16 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR/diary\" context --hook"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/diary\" transcript --hook"
           }
         ]
       }

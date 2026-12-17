@@ -189,6 +189,23 @@ printed once. If everything together exceeds `contextMaxBytes` (default
 25 KB), the oldest recent entries are skipped first and the output lists
 them.
 
+### Conversation transcripts (optional)
+
+Entries are summaries, and summaries lose nuance ("borderline", "the doctor
+said maybe"). Turn on transcripts and a `Stop` hook in Claude Code saves an
+encrypted transcript of each conversation, at
+`transcripts/{YYYY}-{MM}-{DD}-{session}.md`: what you typed and what Claude
+replied, without tool calls or their output. Later sessions can check a
+detail in the transcript instead of trusting the summary. Transcripts are
+not loaded at session start, but `diary search` finds them.
+
+```sh
+./diary config transcripts '{"enabled": true}'
+```
+
+Details, turning it off and deleting old transcripts:
+[docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md).
+
 ### On the go (Claude Code on the web or mobile)
 
 1. Connect your diary repository to Claude Code on the web.
@@ -250,6 +267,7 @@ diary recent [--limit N]          recently changed files
 diary search <text> [--regex] [--in folder]   files containing all the words
 diary mkdir | mv | rm [-r]        organise
 diary run [--in F]... [--out F] -- <cmd> [args...]   run a script on decrypted copies in a private temp dir
+diary transcript --hook           save this Claude Code conversation, encrypted (Stop hook, if enabled)
 diary check-blocks [path]         check the ```diary data blocks in Markdown files (file:line)
 diary sync [--no-push]            check + commit the vault (content-free message) and push
 diary serve [--port P]            web app on 127.0.0.1
@@ -271,6 +289,7 @@ command, run `npm link`.
 | `contextPinned` | `[]`                                     | glob patterns of files `diary context` always prints in full, e.g. `["topics/*.md", "context.md"]` |
 | `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
 | `contextMaxBytes` | `25000`                                | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
+| `transcripts` | `{"enabled": false, "path": "transcripts/{YYYY}-{MM}-{DD}-{session}.md"}` | save encrypted Claude Code conversation transcripts; see [docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md) |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
 
 ## Charts and trackers
