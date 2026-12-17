@@ -50,6 +50,35 @@ describe('parseTranscript / renderTranscript', () => {
     assert.match(md, /\*\*Claude:\*\* _11:09_\n\nDone\.\n$/);
   });
 
+  test('keeps messages the person sent mid-turn, drops messages from agents and tasks', () => {
+    // Shapes as Claude Code 2.1.27x–2.1.35x logs them: a "queued_command" attachment between tool calls.
+    const queued = (min, prompt, extra = {}) => ({
+      type: 'attachment', uuid: `q${n++}`, timestamp: at(min), isSidechain: false,
+      attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, humanTurn: true, prompt, timestamp: at(min), ...extra },
+    });
+    const wrapped = (text) => [{ content: [{ type: 'text', text: `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nSECRET boilerplate\n</system-reminder>` }] }];
+    const lines = [
+      user(0, 'Note the appointment.'),
+      asst(1, 'm1', [{ type: 'text', text: 'Checking.' }]),
+      asst(1, 'm1', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'SECRET' } }]),
+      { ...queued(2, [{ type: 'text', text: 'Also add the dose: 5 mg, maybe 10.' }]), rendered: wrapped('Also add the dose: 5 mg, maybe 10.') },
+      queued(2, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'SECRETBASE64' } }, { type: 'text', text: 'this one too' }]),
+      queued(2, '<teammate-message from="x">SECRET peer</teammate-message>', { origin: { kind: 'peer' }, isMeta: true, humanTurn: undefined }),
+      queued(2, '<task-notification>SECRET task</task-notification>', { origin: { kind: 'task-notification' }, commandMode: 'task-notification', humanTurn: undefined }),
+      user(3, [{ type: 'tool_result', tool_use_id: 't1', content: 'SECRET tool output' }], { toolUseResult: { stdout: 'SECRET' } }),
+      asst(4, 'm2', [{ type: 'text', text: 'Added.' }]),
+      user(5, '<task-notification>SECRET background task done</task-notification>', { origin: { kind: 'task-notification' } }),
+    ].map((o) => JSON.stringify(o)).join('\n');
+    const turns = parseTranscript(lines);
+    assert.deepEqual(turns.map((t) => [t.who, t.at, t.text]), [
+      ['me', at(0), 'Note the appointment.'],
+      ['claude', at(1), 'Checking.'],
+      ['me', at(2), 'Also add the dose: 5 mg, maybe 10.\n\n[image]\n\nthis one too'],
+      ['claude', at(4), 'Added.'],
+    ]);
+    assert.doesNotMatch(renderTranscript(turns, { sessionId: SESSION, timeZone: 'UTC' }), /SECRET/);
+  });
+
   test('duplicate lines (same uuid) count once; times past midnight get the date', () => {
     const lines = [
       { ...user(0, 'hi'), uuid: 'same' }, { ...user(0, 'hi'), uuid: 'same' },

@@ -66,9 +66,22 @@ function assistantParts(content) {
 }
 
 /**
+ * A message the person sent while Claude was working. Claude Code logs it as a
+ * "queued_command" attachment (shown to the model as "The user sent a new
+ * message while you were working: …"); `prompt` holds the typed text and any
+ * images. Messages from other agents and task notifications use the same
+ * attachment type with a different origin, and are not the person's words.
+ */
+function isMidTurnMessage(o) {
+  const a = o.type === 'attachment' ? o.attachment : null;
+  return a?.type === 'queued_command' && a.origin?.kind === 'human' && a.commandMode === 'prompt' && !a.isMeta;
+}
+
+/**
  * Parse a Claude Code session log. Keeps text the person typed (plus [image]
- * placeholders) and Claude's visible text; drops thinking, tool calls, tool
- * results, hook output, attachments, sidechains and compaction summaries.
+ * placeholders, also for messages sent mid-turn) and Claude's visible text.
+ * Drops thinking, tool calls, tool results, hook output, other attachments,
+ * sidechains and compaction summaries.
  * Consecutive parts from the same speaker are merged into one turn.
  * @returns {{who: 'me'|'claude', at: string, text: string}[]}
  */
@@ -83,14 +96,19 @@ export function parseTranscript(jsonl) {
     } catch {
       continue; // a line being written while we read, or garbage: skip it
     }
-    if (!o || (o.type !== 'user' && o.type !== 'assistant') || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
+    if (!o || !(o.type === 'user' || o.type === 'assistant' || isMidTurnMessage(o)) || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
     if (o.uuid) {
       if (seen.has(o.uuid)) continue;
       seen.add(o.uuid);
     }
     let who, parts;
-    if (o.type === 'user') {
+    if (o.type === 'attachment') {
+      who = 'me';
+      parts = userParts(o.attachment.prompt);
+    } else if (o.type === 'user') {
       if (o.toolUseResult !== undefined || o.message?.role !== 'user') continue;
+      // Background task results arrive as user turns with origin.kind "task-notification". Older logs have no origin.
+      if (o.origin && o.origin.kind !== 'human') continue;
       who = 'me';
       parts = userParts(o.message.content);
     } else {
