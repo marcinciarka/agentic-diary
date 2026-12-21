@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { encryptBlob, randomId } from '../src/crypto.js';
-import { checkStaged, stagedVaultBlobs, readStaged, isAllowedProjectFile } from '../src/hook.js';
+import { checkStaged, stagedVaultBlobs, readStaged, readObjects, isAllowedProjectFile } from '../src/hook.js';
 import { FORMAT, VAULT_GITIGNORE } from '../src/vault.js';
 import { initGitRepo, git, ROOT } from './helpers.js';
 
@@ -343,5 +343,54 @@ describe('isAllowedProjectFile', () => {
     for (const f of ['src/a.js', 'README.md', '.githooks/pre-commit', 'docs/x.md']) assert.equal(isAllowedProjectFile(f), true, f);
     for (const f of ['docs/images/other.png', 'docs/images/hero-entry.jpg', 'docs/hero-entry.png', 'images/hero-entry.png']) assert.equal(isAllowedProjectFile(f), false, f);
     assert.equal(isAllowedProjectFile('docs/images/hero-entry.png'), true);
+  });
+});
+
+describe('readObjects (batched blob reads)', () => {
+  test('reads many objects, split into several git calls, and refuses missing ones', () => {
+    const repo = initGitRepo();
+    const contents = ['', 'a', 'bb'.repeat(50), 'line\nbreak\n'];
+    const shas = contents.map((c) => git(repo, ['hash-object', '-w', '--stdin'], { input: c }).stdout.trim());
+    // batchBytes bounds memory: 1 byte forces one `cat-file --batch` per non-empty object.
+    for (const [batchBytes, batches] of [[1 << 20, 1], [1, 3]]) {
+      const trace = path.join(initGitRepo(), 'trace');
+      process.env.GIT_TRACE = trace;
+      let got;
+      try {
+        got = readObjects(repo, [...shas, shas[1]], batchBytes);
+      } finally {
+        delete process.env.GIT_TRACE;
+      }
+      assert.deepEqual(shas.map((s) => got.get(s).toString()), contents);
+      assert.equal(fs.readFileSync(trace, 'utf8').split('\n').filter((l) => l.includes('built-in: git cat-file --batch\n') || /built-in: git cat-file --batch$/.test(l)).length, batches);
+    }
+    assert.throws(() => readObjects(repo, ['0'.repeat(40)]), /cannot read/);
+    assert.throws(() => readObjects(repo, ['a\nb']), /newlines/);
+  });
+
+  test('the git processes of the guard never see DIARY_KEY, even when the caller still has it', () => {
+    const repo = initGitRepo();
+    fs.mkdirSync(path.join(repo, 'vault', 'm'), { recursive: true });
+    const id = randomId();
+    fs.writeFileSync(path.join(repo, 'vault', 'm', id), encryptBlob(crypto.randomBytes(32), 'meta', id, Buffer.from('{}'), { minPadded: 2048 }));
+    git(repo, ['add', 'vault']);
+    // A stand-in git first on PATH records whether the key reached it, then runs the real git.
+    const bin = initGitRepo();
+    const log = path.join(bin, 'log');
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$1 \${DIARY_KEY:+LEAK}\${DIARY_KEY_FILE:+LEAK}" >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const saved = { PATH: process.env.PATH, DIARY_KEY: process.env.DIARY_KEY, DIARY_KEY_FILE: process.env.DIARY_KEY_FILE };
+    Object.assign(process.env, { PATH: `${bin}:${saved.PATH}`, DIARY_KEY: 'adk1-secret', DIARY_KEY_FILE: '/x/y' });
+    try {
+      assert.deepEqual(checkStaged(repo), []);
+      readStaged(repo, `vault/m/${id}`);
+    } finally {
+      for (const [n, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[n]; else process.env[n] = v;
+      }
+    }
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.ok(calls.some((l) => l.startsWith('cat-file')));
+    assert.deepEqual(calls.filter((l) => l.includes('LEAK')), []);
   });
 });

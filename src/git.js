@@ -10,15 +10,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkStaged, stagedVaultBlobs, readStaged } from './hook.js';
+import { checkStaged, stagedVaultBlobs, readObjects, childEnv } from './hook.js';
 
-/** Environment for child processes: never hand the diary key to git & co. */
-export function childEnv() {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  delete env.DIARY_KEY;
-  delete env.DIARY_KEY_FILE;
-  return env;
-}
+export { childEnv };
 
 function git(cwd, args, extraEnv) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...childEnv(), ...extraEnv } });
@@ -91,14 +85,10 @@ export function sync(vaultDir, {
   git(root, ['add', '--all', '--', rel]);
   const problems = checkStaged(root, { vaultPrefix: rel, expectedFixed: (n) => fixed[n] ?? null });
   if (verifyBlob) {
-    for (const f of stagedVaultBlobs(root, rel)) {
-      const m = /(?:^|\/)(m|d)\/([0-9a-f]{32})$/.exec(f);
-      const isKeycheck = f === `${rel}/keycheck`;
-      if (!m && !isKeycheck) continue;
-      const ok = isKeycheck
-        ? verifyBlob('keycheck', 'vault', readStaged(root, f))
-        : verifyBlob(m[1] === 'm' ? 'meta' : 'data', m[2], readStaged(root, f));
-      if (!ok) problems.push(`${f}: not encrypted with the current diary key`);
+    const files = stagedVaultBlobs(root, rel).filter((f) => f === `${rel}/keycheck` || BLOB_PATH.test(f));
+    const staged = readObjects(root, files.map((f) => `:${f}`));
+    for (const f of files) {
+      if (!verifyFile(f, staged.get(`:${f}`), verifyBlob)) problems.push(`${f}: not encrypted with the current diary key`);
     }
   }
   if (problems.length) {
@@ -292,32 +282,32 @@ export function catchUp(vaultDir, { fetchTimeoutMs = 10000, message = 'Update di
   return { merged, notices };
 }
 
-function checkBlob(root, sha, file, verifyBlob) {
-  const m = /(?:^|\/)(m|d)\/([0-9a-f]{32})$/.exec(file);
-  const isKeycheck = /(?:^|\/)keycheck$/.test(file);
-  if (!m && !isKeycheck) return true;
-  const buf = execFileSync('git', ['cat-file', 'blob', sha], { cwd: root, maxBuffer: 1 << 30, env: childEnv() });
-  return isKeycheck ? verifyBlob('keycheck', 'vault', buf) : verifyBlob(m[1] === 'm' ? 'meta' : 'data', m[2], buf);
+const BLOB_PATH = /(?:^|\/)(m|d)\/([0-9a-f]{32})$/;
+
+/** Whether a vault file's content decrypts with the current key (non-blob files pass). */
+function verifyFile(file, buf, verifyBlob) {
+  const m = BLOB_PATH.exec(file);
+  if (/(?:^|\/)keycheck$/.test(file)) return verifyBlob('keycheck', 'vault', buf);
+  return m ? verifyBlob(m[1] === 'm' ? 'meta' : 'data', m[2], buf) : true;
+}
+
+/** Of [sha, file] pairs, the files whose blob fails verifyBlob, reading all blobs in a few git calls. */
+function failingBlobs(root, pairs, verifyBlob) {
+  const wanted = pairs.filter(([, f]) => BLOB_PATH.test(f) || /(?:^|\/)keycheck$/.test(f));
+  const blobs = readObjects(root, wanted.map(([sha]) => sha));
+  return wanted.filter(([sha, f]) => !verifyFile(f, blobs.get(sha), verifyBlob)).map(([, f]) => f);
 }
 
 /** Vault blobs added/modified by any commit in `range` that fail verifyBlob. */
 function foreignOutgoingBlobs(root, rel, range, verifyBlob) {
   const out = tryGit(root, ['log', '--raw', '--no-renames', '--no-abbrev', '--format=', '--diff-filter=AM', ...range, '--', rel]) || '';
-  const bad = [];
-  for (const line of out.split('\n')) {
-    const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AM]\t(.+)$/.exec(line);
-    if (m && !checkBlob(root, m[1], m[2], verifyBlob)) bad.push(m[2]);
-  }
-  return [...new Set(bad)];
+  const pairs = out.split('\n').map((l) => /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AM]\t(.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]);
+  return [...new Set(failingBlobs(root, pairs, verifyBlob))];
 }
 
 /** Vault blobs in the HEAD tree that fail verifyBlob. */
 function foreignTreeBlobs(root, rel, verifyBlob) {
   const out = tryGit(root, ['ls-tree', '-r', '--full-tree', 'HEAD', '--', rel]) || '';
-  const bad = [];
-  for (const line of out.split('\n')) {
-    const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line);
-    if (m && !checkBlob(root, m[1], m[2], verifyBlob)) bad.push(m[2]);
-  }
-  return bad;
+  const pairs = out.split('\n').map((l) => /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]);
+  return failingBlobs(root, pairs, verifyBlob);
 }

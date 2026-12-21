@@ -38,8 +38,62 @@ export function isAllowedProjectFile(f) {
   return !!dir && ALLOWED_DIRS.get(dir).test(dir === '.githooks/' ? f.slice(dir.length) : f);
 }
 
-function gitIn(root, args, encoding = 'utf8') {
-  return execFileSync('git', args, { cwd: root, encoding, maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
+/** Environment for child processes: never hand the diary key to git & co. */
+export function childEnv() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  delete env.DIARY_KEY;
+  delete env.DIARY_KEY_FILE;
+  return env;
+}
+
+function gitIn(root, args, encoding = 'utf8', input) {
+  return execFileSync('git', args, {
+    env: childEnv(),
+    cwd: root, encoding, input: input === undefined ? undefined : Buffer.from(input), maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  });
+}
+
+const BATCH_BYTES = 64 << 20; // memory bound for one `git cat-file --batch` call
+
+/**
+ * Contents of many git objects (shas or "rev:path" names, no newlines) with a
+ * few git processes instead of one per object: one `--batch-check` for the
+ * sizes, then one `--batch` per ~64 MB. Throws if an object is missing.
+ * @returns {Map<string, Buffer>}
+ */
+export function readObjects(root, names, batchBytes = BATCH_BYTES) {
+  const unique = [...new Set(names)];
+  const result = new Map();
+  if (!unique.length) return result;
+  if (unique.some((n) => /[\n\r]/.test(n))) throw new Error('object names must not contain newlines');
+  const sizes = gitIn(root, ['cat-file', '--batch-check'], 'utf8', unique.join('\n') + '\n').split('\n');
+  const groups = [[]];
+  let bytes = 0;
+  unique.forEach((name, i) => {
+    const m = /^[0-9a-f]+ blob (\d+)$/.exec(sizes[i]);
+    if (!m) throw new Error(`cannot read ${name}: ${sizes[i]}`);
+    if (bytes > 0 && bytes + Number(m[1]) > batchBytes) {
+      groups.push([]);
+      bytes = 0;
+    }
+    groups[groups.length - 1].push(name);
+    bytes += Number(m[1]);
+  });
+  for (const group of groups) {
+    const out = gitIn(root, ['cat-file', '--batch'], 'buffer', group.join('\n') + '\n');
+    let pos = 0;
+    for (const name of group) {
+      const eol = out.indexOf(0x0a, pos);
+      const m = /^[0-9a-f]+ blob (\d+)$/.exec(out.subarray(pos, eol).toString('utf8'));
+      if (!m) throw new Error(`cannot read ${name}`);
+      const start = eol + 1;
+      const end = start + Number(m[1]);
+      if (end >= out.length) throw new Error(`cannot read ${name}: output cut short`);
+      result.set(name, out.subarray(start, end));
+      pos = end + 1; // content is followed by a newline
+    }
+  }
+  return result;
 }
 
 /**
@@ -51,29 +105,29 @@ function gitIn(root, args, encoding = 'utf8') {
  */
 export function checkStaged(root, { vaultPrefix = 'vault', expectedFixed = () => null } = {}) {
   // --raw -z: ":<oldmode> <newmode> <oldsha> <newsha> <status>\0<path>\0"
-  const raw = gitIn(root, ['diff', '--cached', '--raw', '-z', '--no-renames', '--diff-filter=d']);
+  const raw = gitIn(root, ['diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--diff-filter=d']);
   const fields = raw.split('\0');
   const problems = [];
+  const contentChecks = []; // [file, sha, check(buf) -> problem or null], read together below
   const vp = vaultPrefix.replace(/\/$/, '') + '/';
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const info = fields[i];
     const f = fields[i + 1];
     if (!info.startsWith(':')) continue;
-    const newMode = info.slice(1).split(' ')[1];
+    const [, newMode, , newSha] = info.slice(1).split(' ');
     if (f.startsWith(vp)) {
       if (newMode !== '100644') {
         problems.push(`${f}: not a regular file (mode ${newMode})`);
         continue;
       }
       const rest = f.slice(vp.length);
-      const blob = () => gitIn(root, ['show', `:${f}`], 'buffer');
       if (rest === 'vault.json' || rest === '.gitignore') {
         const expected = expectedFixed(rest);
-        if (expected !== null && blob().toString('utf8') !== expected) problems.push(`${f}: unexpected content`);
+        if (expected !== null) contentChecks.push([f, newSha, (b) => (b.toString('utf8') !== expected ? 'unexpected content' : null)]);
         continue;
       }
       if (rest === 'm/.gitkeep' || rest === 'd/.gitkeep') {
-        if (blob().length !== 0) problems.push(`${f}: must be empty`);
+        contentChecks.push([f, newSha, (b) => (b.length !== 0 ? 'must be empty' : null)]);
         continue;
       }
       const m = /^(?:(m|d)\/([^/]+)|(keycheck))$/.exec(rest);
@@ -81,7 +135,7 @@ export function checkStaged(root, { vaultPrefix = 'vault', expectedFixed = () =>
         problems.push(`${f}: unexpected file inside the vault`);
         continue;
       }
-      if (!looksLikeBlob(blob())) problems.push(`${f}: is NOT an encrypted blob`);
+      contentChecks.push([f, newSha, (b) => (!looksLikeBlob(b) ? 'is NOT an encrypted blob' : null)]);
       continue;
     }
     if (newMode === '160000' || newMode === '120000') {
@@ -90,6 +144,11 @@ export function checkStaged(root, { vaultPrefix = 'vault', expectedFixed = () =>
     }
     if (isAllowedProjectFile(f)) continue;
     problems.push(`${f}: not a known project file (could be unencrypted diary data)`);
+  }
+  const blobs = readObjects(root, contentChecks.map(([, sha]) => sha));
+  for (const [f, sha, check] of contentChecks) {
+    const problem = check(blobs.get(sha));
+    if (problem) problems.push(`${f}: ${problem}`);
   }
   return problems;
 }
@@ -101,7 +160,7 @@ export function stagedVaultBlobs(root, vaultPrefix = 'vault') {
 }
 
 export function readStaged(root, file) {
-  return gitIn(root, ['show', `:${file}`], 'buffer');
+  return readObjects(root, [`:${file}`]).get(`:${file}`);
 }
 
 // Run as the git hook.
