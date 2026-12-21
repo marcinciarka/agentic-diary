@@ -343,6 +343,11 @@ export class Vault {
     return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /** Every readable metadata entry as stored, with its blob id (for history). */
+  metas() {
+    return this._loadMetas();
+  }
+
   /** Metadata blobs that could not be decrypted (for `diary verify`). */
   brokenMetas() {
     this._loadMetas();

@@ -11,6 +11,8 @@
 // renderMarkdown(src, opts) -> HTML string
 //   opts.resolveLink(url)  -> {href, external} | null   (optional)
 //   opts.resolveImage(url) -> string | null              (optional)
+//   opts.resolveAudio(url) -> string | null              (optional; image
+//     syntax pointing at a playable audio file renders as <audio controls>)
 //   opts.breaks            -> treat single newlines as <br> (default false)
 
 const MAX_DEPTH = 24;          // nesting limit for blockquotes / lists
@@ -150,6 +152,19 @@ function imageHtml(rawUrl, alt, title, ctx) {
       '<span class="md-external-image">' + escapeHtml('[external image' + label + ']') + '</span>');
   }
   let src = null;
+  if (u && u.scheme === '' && u.url !== '' && typeof ctx.opts.resolveAudio === 'function') {
+    const r = ctx.opts.resolveAudio(u.url);
+    const v = typeof r === 'string' ? sanitizeUrl(r, { decode: false }) : null;
+    if (v && v.scheme === '' && v.url !== '') {
+      // No autoplay, nothing preloaded; the app loads the bytes on demand.
+      let a = '<span class="md-audio"><audio controls preload="none" src="' + escapeHtml(v.url) + '"';
+      if (alt) a += ' aria-label="' + escapeHtml(alt) + '"';
+      if (title) a += ' title="' + escapeHtml(title) + '"';
+      a += '></audio>';
+      if (alt) a += '<span class="md-audio-caption">' + escapeHtml(alt) + '</span>';
+      return a + '</span>';
+    }
+  }
   if (u && u.scheme === '' && u.url !== '') {
     if (typeof ctx.opts.resolveImage === 'function') {
       const r = ctx.opts.resolveImage(u.url);

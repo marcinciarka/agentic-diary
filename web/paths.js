@@ -66,6 +66,20 @@ export function resolveRef(baseFolder, ref) {
   return { path: segs.join('/'), folder: isFolder || segs.length === 0 };
 }
 
+/**
+ * Colour hue (0-340, steps of 20 so neighbours stay apart) of the top-level
+ * folder a path belongs to, from the folder's name: the same name always gets
+ * the same colour. null for files at the top level and for settings.
+ */
+export function folderHue(path, isFolder = false) {
+  const i = path.indexOf('/');
+  const top = i === -1 ? (isFolder ? path : '') : path.slice(0, i);
+  if (!top || top === '.diary') return null;
+  let h = 0x811c9dc5; // FNV-1a
+  for (const ch of top) h = Math.imul(h ^ ch.codePointAt(0), 0x01000193) >>> 0;
+  return (h % 18) * 20;
+}
+
 export function encodePath(p) {
   return p.split('/').map(encodeURIComponent).join('/');
 }
@@ -107,6 +121,8 @@ const MIME_BY_EXT = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', heic: 'image/heic',
   pdf: 'application/pdf',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  opus: 'audio/ogg', flac: 'audio/flac', weba: 'audio/webm',
 };
 
 export function guessMime(path) {
@@ -134,13 +150,40 @@ export function safeImageType(path, mime) {
   return byMime && byExt ? byMime : null;
 }
 
-/** One of: markdown, image, json, text, other. */
+// Audio types that may be played inline, keyed by stored MIME type (with the
+// common aliases browsers and tools report) and by extension.
+const SAFE_AUDIO_TYPES = {
+  'audio/mpeg': 'audio/mpeg', 'audio/mp3': 'audio/mpeg', 'audio/mp4': 'audio/mp4', 'audio/x-m4a': 'audio/mp4',
+  'audio/aac': 'audio/aac', 'audio/wav': 'audio/wav', 'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav',
+  'audio/vnd.wave': 'audio/wav', 'audio/ogg': 'audio/ogg', 'audio/opus': 'audio/ogg', 'audio/flac': 'audio/flac',
+  'audio/x-flac': 'audio/flac', 'audio/webm': 'audio/webm',
+};
+const SAFE_AUDIO_EXT = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  opus: 'audio/ogg', flac: 'audio/flac', weba: 'audio/webm',
+};
+
+/**
+ * The allow-listed audio type to use for a blob of this file, or null when
+ * it must not be played inline. Same rule as safeImageType: the stored MIME
+ * type (if any) and the extension must both say it is allow-listed audio.
+ */
+export function safeAudioType(path, mime) {
+  const byExt = SAFE_AUDIO_EXT[extname(path)] || null;
+  if (!mime) return byExt;
+  const m = String(mime).toLowerCase().split(';')[0].trim();
+  const byMime = SAFE_AUDIO_TYPES[m] || null;
+  return byMime && byExt ? byMime : null;
+}
+
+/** One of: markdown, image, audio, json, text, other. */
 export function fileKind(path, mime) {
   const m = String(mime || guessMime(path)).toLowerCase().split(';')[0].trim();
   const ext = extname(path);
   if (ext === 'md' || ext === 'markdown' || m === 'text/markdown') return 'markdown';
   if (safeImageType(path, mime)) return 'image';
   if (m.startsWith('image/')) return 'other';
+  if (safeAudioType(path, mime)) return 'audio';
   if (m === 'application/json' || m.endsWith('+json') || ext === 'json') return 'json';
   if (m.startsWith('text/') || ['txt', 'csv', 'log', 'yaml', 'yml', 'toml', 'ini'].includes(ext)) return 'text';
   return 'other';

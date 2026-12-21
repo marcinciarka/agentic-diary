@@ -20,6 +20,8 @@ import { DiaryKeyError, randomToken, safeEqual } from './crypto.js';
 import { isText, isSafeInlineImage } from './mime.js';
 import { dayInfo } from './dates.js';
 import { childEnv } from './git.js';
+import { History } from './history.js';
+import { transcriptSettings, transcriptGlob } from './transcript.js';
 
 const WEB_DIR = path.join(projectRoot(), 'web');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -166,6 +168,7 @@ function vaultErrorStatus(e) {
 export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1', log = console.log }) {
   const state = {
     vault: null,
+    history: null, // activity timeline, built on first request (src/history.js)
     keyFromEnv: false,
     sessions: new Map(), // token -> expiry
     startToken: randomToken(32), // single use, short-lived
@@ -343,6 +346,7 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
         state.vault.close();
         state.vault = null;
       }
+      state.history = null; // decrypted paths: forget them with the key
       return sendJson(res, 200, { ok: true });
     }
 
@@ -353,8 +357,24 @@ export function createApp({ vaultDir, keyString, port = 4321, host = '127.0.0.1'
         const cfg = v.config();
         return sendJson(res, 200, {
           entries: v.list().map(publicEntry),
-          config: { dailyPath: cfg.dailyPath, timezone: cfg.timezone, locale: cfg.locale },
+          config: {
+            dailyPath: cfg.dailyPath, timezone: cfg.timezone, locale: cfg.locale,
+            contextPinned: cfg.contextPinned, folders: cfg.folders,
+            transcriptGlob: transcriptGlob(transcriptSettings(cfg).path),
+          },
         });
+      }
+      case 'GET /api/activity': {
+        const iso = (name) => {
+          const s = url.searchParams.get(name);
+          if (s === null) return null;
+          const d = new Date(s);
+          if (Number.isNaN(d.getTime())) throw new HttpError(400, `Bad "${name}" time.`);
+          return d.toISOString();
+        };
+        const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 300));
+        if (state.history?.vault !== v) state.history = new History(v);
+        return sendJson(res, 200, state.history.page({ before: iso('before'), since: iso('since'), limit, today: dayInfo(v.config()).date }));
       }
       case 'GET /api/events':
         return openEvents(req, res, sid, v);

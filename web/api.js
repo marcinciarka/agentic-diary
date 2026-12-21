@@ -128,6 +128,7 @@ export const api = {
     }
   },
   today: () => request('GET', '/api/today'),
+  activity: (params) => request('GET', '/api/activity?' + params),
   search: (q, signal) => request('GET', '/api/search?q=' + encodeURIComponent(q), { signal }),
   readFile: (path) => request('GET', fileUrl(path), { raw: true }),
   writeFile(path, body, { contentType, baseRev, createOnly } = {}) {

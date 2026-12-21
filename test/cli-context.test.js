@@ -89,6 +89,19 @@ describe('context: pinned, excluded, journal first, size guard', () => {
     assert.equal(blockPaths(run(ctx, ['context', '--limit', '40']).stdout).length, 40);
   });
 
+  test('folders: validated by config, descriptions listed by context', () => {
+    const ctx = ctxWithUtc();
+    run(ctx, ['write', 'tematy/zdrowie.md', '--text', 'x']);
+    run(ctx, ['write', 'inne/a.md', '--text', 'y']);
+    assert.equal(run(ctx, ['config', 'folders', '{"tematy/**": {"group": "nope"}}']).code, 2);
+    assert.equal(run(ctx, ['config', 'folders', '["tematy/**"]']).code, 2);
+    const r = run(ctx, ['config', 'folders', '{"tematy/**": {"group": "topics", "description": "Living topics"}}']);
+    assert.equal(r.code, 0, r.stderr);
+    const out = run(ctx, ['context']).stdout;
+    assert.match(out, /^- tematy\/ — Living topics$/m);
+    assert.match(out, /^- inne\/$/m);
+  });
+
   test('config validates the context keys', () => {
     const ctx = initVault();
     assert.equal(run(ctx, ['config', 'contextPinned', 'topics/*.md']).code, 2, 'must be a JSON array');

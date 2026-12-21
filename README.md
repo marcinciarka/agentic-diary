@@ -28,8 +28,9 @@ personal instructions. Reading it requires your key and a small local web app.
   skill and a session-start hook for Claude Code, and [AGENTS.md](AGENTS.md)
   for other agents. The agent can keep "living" files in the diary and use
   them as long-term memory.
-* **A calm web app.** Folder tree, Today, search, a Markdown editor with live
-  preview, and live updates when an agent writes. It runs only on your
+* **A calm web app.** A timeline of what changed each day as the home page,
+  folder tree, Today, search, a Markdown editor with live preview, and live
+  updates when an agent writes. It runs only on your
   machine.
 * **Images and files.** Paste, drag or upload photos in the web app, or hand
   them to the agent. The web app encrypts them on upload, the agent with
@@ -294,6 +295,7 @@ command, run `npm link`.
 | `contextMaxBytes` | `25000`                                | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `transcripts` | `{"enabled": false, "path": "transcripts/{YYYY}-{MM}-{DD}-{session}.md"}` | save encrypted Claude Code conversation transcripts; see [docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md) |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
+| `folders`    | `{}`                                        | folder globs with a timeline group and a description, e.g. `{"topics/**": {"group": "topics", "description": "…"}}`; see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md#home-page-folder-groups-and-descriptions) |
 
 ## Charts and trackers
 
@@ -346,6 +348,16 @@ with relative paths:
 
 External images (`https://…`) are deliberately not loaded. Loading them would
 tell a third party when you read your diary.
+
+The same syntax on an audio file (mp3, m4a, aac, wav, ogg/oga, opus, flac, weba)
+shows a player, with the text in brackets as its caption. A plain link
+(`[listen](song.mp3)`) stays a link. Players never autoplay, and a recording
+is loaded only when its player scrolls into view. Opening an audio file on
+its own shows the same player.
+
+```markdown
+![Voice memo from the walk](2026-11-28-walk.m4a)
+```
 
 ## Backups and leaving
 

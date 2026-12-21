@@ -92,6 +92,7 @@ at least 4.5:1 between `--text`/`--muted` and `--bg`.
 | `--view-padding` | Space around the main column (CSS `padding` value) |
 | `--radius` | Roundness of corners; larger panels scale with it |
 | `--page-bg-image` | Background image: gradients or `data:` URLs only |
+| `--tag-l`, `--tag-c` | Lightness (0–1) and colourfulness (about 0–0.2) of folder colours. Each top-level folder gets a hue from its name; these set how bright and strong all of them are. Set the dark-mode values too |
 | `--sidebar-w` | Sidebar width |
 | `--series-1` … `--series-8` | Colours of data blocks ([BLOCKS.md](BLOCKS.md)): series and categories take them in order. The defaults are chosen so neighbours stay distinguishable with colour blindness; set the dark-mode values too |
 
@@ -105,6 +106,43 @@ Any other CSS works too, for example `.tree-link { letter-spacing: 0.02em; }`.
 Class names are not a stable contract: after an upstream update such rules
 may stop matching, and need adjusting. The variables above stay stable.
 `@import` is ignored.
+
+## Home page: folder groups and descriptions
+
+The home page is a timeline of what was added, edited, moved and deleted,
+day by day (see "Activity timeline" in [SECURITY.md](../SECURITY.md) for
+where the history comes from). Each day lists that day's journal entry
+first, then the other files by group, in this order:
+
+| group | what goes there |
+|-------|-----------------|
+| `journal` | files matching `dailyPath` |
+| `notes` | everything not matched otherwise (default; shown without a heading) |
+| `topics` | files matching `contextPinned` (your always-current files) |
+| `tools` | for example scripts, templates, cheat sheets |
+| `media` | for example generated images, recordings |
+| `hidden` | not shown unless "Show transcripts and hidden folders" is ticked; transcripts and `.diary/` are always here |
+
+Give folders a group and a short description with the `folders` setting.
+Keys are folder globs (`*`, `**`, `?`); the first match wins:
+
+```sh
+./diary config folders '{
+  "dziennik/**": {"group": "journal"},
+  "tematy/**": {"group": "topics", "description": "One file per living topic"},
+  "gitara/narzedzia/**": {"group": "tools", "description": "Tabs and practice tools"},
+  "memy/out/**": {"group": "media"}
+}'
+```
+
+The description is shown as a tooltip on the timeline, under the folder's
+title on its page, and next to the folder in `./diary context`, so agents
+learn the layout too. Both keys are optional; a folder without a group is
+`notes`. Up to 300 characters per description.
+
+Many changes of one kind in one folder on one day become one row that
+expands ("12 files added"): from 6 Markdown files, or from 2 other files
+(images, data, audio).
 
 ## Labels: `.diary/labels.json`
 

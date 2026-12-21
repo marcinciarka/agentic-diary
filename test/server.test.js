@@ -457,8 +457,26 @@ describe('API', () => {
     assert.deepEqual(Object.keys(e).sort(), ['created', 'kind', 'mime', 'path', 'rev', 'size', 'updated']);
     assert.equal(e.size, 5);
     assert.ok(j.entries.some((x) => x.path === 'a' && x.kind === 'folder'));
-    assert.deepEqual(Object.keys(j.config).sort(), ['dailyPath', 'locale', 'timezone']);
+    const allowed = ['contextPinned', 'dailyPath', 'folders', 'locale', 'timezone', 'transcriptGlob'];
+    assert.ok(Object.keys(j.config).every((k) => allowed.includes(k)), Object.keys(j.config).join());
     assert.ok(!r.text.includes('"blob"') && !r.text.includes('"id"'), 'internal ids are not exposed');
+  });
+
+  test('activity: history newest first, signed in only, times checked', async () => {
+    const s = await start();
+    assert.equal((await s.req('GET', '/api/activity')).status, 401);
+    const cookie = await login(s);
+    await put(s, cookie, 'a/b.md', 'one');
+    await put(s, cookie, 'a/b.md', 'two');
+    const r = await s.req('GET', '/api/activity?limit=50', { cookie });
+    assert.equal(r.status, 200);
+    const j = r.json();
+    const mine = j.events.filter((e) => e.path === 'a/b.md').map((e) => e.type);
+    assert.deepEqual(mine, ['edited', 'added']);
+    assert.ok(!r.text.includes('"blob"') && !r.text.includes('"rev"'), 'internal ids are not exposed');
+    assert.equal((await s.req('GET', '/api/activity?before=nonsense', { cookie })).status, 400);
+    const older = (await s.req('GET', '/api/activity?before=2000-01-01T00:00:00Z', { cookie })).json();
+    assert.deepEqual(older.events, []);
   });
 
   test('today', async () => {

@@ -1,15 +1,16 @@
 // agentic-diary browser UI. No dependencies, no external requests.
 
 import { api, onUnauthorized, consumeHashToken, getToken, clearToken } from './api.js';
-import { loadImage, setRenderedHtml, downloadFile, revokeAll } from './files.js';
+import { loadImage, loadAudio, setRenderedHtml, downloadFile, revokeAll } from './files.js';
 import { h, toast, clearToast, promptDialog, confirmDialog, choiceDialog, closeDialog,
   formatDate, formatRelative, formatSize } from './dom.js';
 import { renderMarkdown } from './markdown.js';
-import { t } from './labels.js';
+import { t, getLocale } from './labels.js';
+import { buildDays, dayOf, folderInfo } from './activity.js';
 import { loadCustomization, clearCustomization, CUSTOM_PATHS } from './customize.js';
 import { mountEditor } from './editor.js';
 import { basename, dirname, joinPath, stripExt, normalizePath, resolveRef, hashFor, fileUrl,
-  parseHash, fileKind, isEditable, guessMime, cleanUploadName, safeImageType } from './paths.js';
+  parseHash, fileKind, isEditable, guessMime, cleanUploadName, safeImageType, safeAudioType, folderHue } from './paths.js';
 
 const $ = (id) => document.getElementById(id);
 const SETTINGS = '.diary';
@@ -32,6 +33,7 @@ const state = {
   live: null,            // AbortController of the live-update stream
   shown: null,           // {path, keys, els} of the file on screen, to find what changed
   customRevs: null,      // revisions of CUSTOM_PATHS last applied, to notice any change (also our own saves)
+  activity: null,        // {events, more, skipped} loaded for the home page (memory only)
 };
 
 // Tabs of this app tell each other when the diary is locked.
@@ -141,6 +143,7 @@ function wipe({ keepHash = false } = {}) {
   if (state.searchAbort) state.searchAbort.abort();
   revokeAll();
   state.entries = [];
+  state.activity = null;
   state.byPath = new Map();
   state.children = new Map();
   state.config = {};
@@ -259,6 +262,44 @@ function currentFolder() {
 // ---------------------------------------------------------------------------
 // Sidebar tree
 
+// ---------------------------------------------------------------------------
+// Folder colours, and lighting up every place a file or folder appears.
+
+/** Give `el` the colour of the top-level folder of `path` (--hue, used by .tinted in style.css). */
+function tint(el, path, isFolder = false) {
+  const hue = folderHue(path, isFolder);
+  if (hue !== null) {
+    el.style.setProperty('--hue', String(hue)); // CSSOM, allowed by the CSP (style attributes are not)
+    el.classList.add('tinted');
+  }
+  return el;
+}
+
+let litPath = null;
+/**
+ * Highlight every element with data-hl = path (for a folder, also what is in it);
+ * in the sidebar, the nearest visible folder if the path is collapsed away.
+ */
+function lightUp(path) {
+  if (path === litPath) return;
+  litPath = path;
+  for (const el of document.querySelectorAll('.lit')) el.classList.remove('lit');
+  if (!path) return;
+  const sel = (p) => `[data-hl="${CSS.escape(p)}"]`;
+  const els = [...document.querySelectorAll(sel(path))];
+  // A folder also lights up everything shown from inside it (outside the sidebar, which nests them visibly).
+  if (isFolder(path)) {
+    for (const el of document.querySelectorAll('main [data-hl]')) if (el.dataset.hl.startsWith(path + '/')) els.push(el);
+  }
+  if (!document.querySelector('#tree ' + sel(path))) {
+    for (let q = dirname(path); q; q = dirname(q)) {
+      const row = document.querySelector('#tree ' + sel(q));
+      if (row) { els.push(row); break; }
+    }
+  }
+  for (const el of els) el.classList.add('lit');
+}
+
 function renderTree() {
   const nav = $('tree');
   const scroll = $('sidebar').scrollTop;
@@ -301,13 +342,14 @@ function buildTreeList(folder) {
       text: settings ? t('tree.settings') : basename(p),
     });
     const li = h('li', { class: settings ? 'tree-settings' : null },
-      h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p }, toggle, link));
+      h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p, 'data-hl': p }, toggle, link));
+    if (!folder) tint(li, p, true);
     if (open) li.append(buildTreeList(p));
     ul.append(li);
   }
   for (const p of c.files) {
     const kind = fileKind(p, state.byPath.get(p)?.mime);
-    ul.append(h('li', null, h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p },
+    ul.append(h('li', null, h('div', { class: 'tree-row' + (active === p ? ' active' : ''), 'data-path': p, 'data-hl': p },
       h('span', { class: 'tree-spacer', 'aria-hidden': 'true' }),
       h('a', {
         href: hashFor(p),
@@ -370,6 +412,7 @@ async function render() {
   closeDrawer();
   if (state.editor) { state.editor.destroy(); state.editor = null; }
   revokeAll();   // object URLs of the previous view
+  activityObserver?.disconnect();
   if (state.searchAbort && parseHash(location.hash).type !== 'search') state.searchAbort.abort();
   const route = parseHash(location.hash);
   state.route = route;
@@ -377,7 +420,10 @@ async function render() {
   renderTree();
   const main = $('main');
   try {
-    if (route.type === 'recent') renderRecent(main);
+    if (route.type === 'recent') {
+      state.activity = null; // fresh on every visit; live updates refresh it in place
+      await renderActivity(main, token);
+    }
     else if (route.type === 'search') await renderSearch(main, state.searchQuery, token);
     else if (route.type === 'folder') renderFolder(main, route.path);
     else if (route.edit) await renderEditor(main, route.path, token);
@@ -421,19 +467,196 @@ function breadcrumb(path, { isFolder: folder = false } = {}) {
   return nav;
 }
 
-function renderRecent(main) {
+// ---------------------------------------------------------------------------
+// Home page: activity timeline (history from /api/activity, grouped by web/activity.js)
+
+const ACTIVITY_PAGE = 300;
+const SHOW_HIDDEN_KEY = 'diary.activity.showHidden'; // a UI preference, nothing from the diary
+let activityObserver = null;
+
+function showHiddenActivity() {
+  try { return localStorage.getItem(SHOW_HIDDEN_KEY) === '1'; } catch { return false; }
+}
+
+async function loadActivityPage() {
+  const a = state.activity;
+  const last = a.events[a.events.length - 1];
+  const q = new URLSearchParams({ limit: String(ACTIVITY_PAGE) });
+  if (last) q.set('before', last.time);
+  const page = await api.activity(q);
+  if (state.activity !== a) return;
+  a.events.push(...page.events);
+  a.more = page.more;
+  a.skipped = page.skipped;
+}
+
+/** After a live change: reload everything back to the oldest event shown. */
+async function refreshActivity() {
+  const a = state.activity;
+  if (!a || !a.events.length) { state.activity = null; return; }
+  const q = new URLSearchParams({ since: a.events[a.events.length - 1].time });
+  const page = await api.activity(q);
+  if (state.activity !== a) return;
+  a.events = page.events;
+  a.skipped = page.skipped;
+}
+
+function activityTime(iso) {
+  try {
+    return new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit', timeZone: state.config.timezone || undefined }).format(new Date(iso));
+  } catch {
+    return iso.slice(11, 16);
+  }
+}
+
+/** The date rail of one day: {num: "21", name: "Today" or weekday, month: "December" (+ year if not this year)}. */
+function activityDate(date) {
+  const now = new Date();
+  const zone = state.config.timezone || 'UTC';
+  const noon = new Date(`${date}T12:00:00Z`);
+  const fmt = (opts) => {
+    try { return new Intl.DateTimeFormat(getLocale(), { ...opts, timeZone: 'UTC' }).format(noon); } catch { return ''; }
+  };
+  let name = fmt({ weekday: 'long' });
+  if (date === dayOf({ time: now.toISOString() }, zone)) name = t('activity.today');
+  else if (date === dayOf({ time: new Date(now - 864e5).toISOString() }, zone)) name = t('activity.yesterday');
+  const month = fmt(noon.getUTCFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' });
+  return { num: String(noon.getUTCDate()), name, month };
+}
+
+function activityType(type) {
+  return { added: t('activity.added'), edited: t('activity.edited'), deleted: t('activity.deleted'), moved: t('activity.moved') }[type] || type;
+}
+
+function activityGroup(group) {
+  return {
+    journal: t('activity.group.journal'), topics: t('activity.group.topics'), notes: t('activity.group.notes'),
+    tools: t('activity.group.tools'), media: t('activity.group.media'), hidden: t('activity.group.hidden'),
+  }[group] || group;
+}
+
+const folderWords = (p) => p || t('activity.topLevel');
+
+/** What happened, as a short phrase: "edited in notes", "moved from topics to archive". */
+function activityWhat(e) {
+  const folder = folderWords(dirname(e.path));
+  if (e.type === 'added') return t('activity.addedTo', { folder });
+  if (e.type === 'edited') return t('activity.editedIn', { folder });
+  if (e.type === 'deleted') return t('activity.deletedFrom', { folder });
+  if (basename(e.from) === basename(e.path)) return t('activity.movedFromTo', { from: folderWords(dirname(e.from)), to: folder });
+  if (dirname(e.from) === dirname(e.path)) return t('activity.renamedFrom', { from: displayName(e.from) });
+  return t('activity.movedFrom', { from: e.from });
+}
+
+/** File name as a link while it still exists there; deleted or since moved files are plain text. */
+function activityName(e, text = displayName(e.path)) {
+  const exists = e.type !== 'deleted' && state.byPath.get(e.path)?.kind === 'file';
+  return exists
+    ? h('a', { href: hashFor(e.path), class: 'activity-name', 'data-hl': e.path, text })
+    : h('span', { class: 'activity-name gone', 'data-hl': e.path, text });
+}
+
+function activityTimeCell(e) {
+  return h('span', { class: 'activity-time', text: e.dateOnly ? '' : activityTime(e.time) });
+}
+
+function activityItem(e) {
+  const title = [e.path, e.description].filter(Boolean).join('\n');
+  const li = h('li', { class: 'activity-row type-' + e.type, title },
+    activityTimeCell(e),
+    h('div', { class: 'activity-main' }, activityName(e), ' ', h('span', { class: 'activity-what', text: activityWhat(e) })));
+  return tint(li, e.path);
+}
+
+function activityRow(row) {
+  if (!row.events) return activityItem(row.event);
+  const desc = folderInfo(row.folder, state.config.folders)?.description;
+  const li = h('li', { class: 'activity-row collapsed type-' + row.type },
+    h('details', null,
+      h('summary', { title: [row.folder + '/', desc].filter(Boolean).join('\n') },
+        activityTimeCell(row.events[0]),
+        h('div', { class: 'activity-main' },
+          h('span', { class: 'activity-name', 'data-hl': row.folder }, folderWords(row.folder)), ' ',
+          h('span', { class: 'activity-what', text: t('activity.files', { count: row.events.length }) + ' ' + activityType(row.type) }))),
+      h('ul', { class: 'activity-sublist' }, row.events.map((e) => h('li', { class: 'type-' + e.type }, activityName(e))))));
+  return tint(li, row.folder, true);
+}
+
+/** That day's journal entry, shown as the first thing of the day. */
+function activityJournal(e) {
+  const exists = e.type !== 'deleted' && state.byPath.get(e.path)?.kind === 'file';
+  const time = activityTime(e.time);
+  const what = e.type === 'deleted' ? t('activity.deleted')
+    : e.type === 'added' ? t('activity.journalStarted', { time }) : t('activity.journalUpdated', { time });
+  return tint(h(exists ? 'a' : 'div', { class: 'activity-journal', href: exists ? hashFor(e.path) : null, 'data-hl': e.path },
+    h('span', { class: 'activity-journal-title', text: t('activity.journalEntry') }),
+    h('span', { class: 'activity-journal-meta', text: what })), e.path);
+}
+
+function activityDay(day) {
+  const d = activityDate(day.date);
+  const body = h('div', { class: 'activity-body' });
+  for (const g of day.groups) {
+    const primary = g.rows.find((r) => r.primary);
+    if (primary) body.append(activityJournal(primary.event));
+    const rows = g.rows.filter((r) => !r.primary);
+    if (!rows.length) continue;
+    const titled = g.group !== 'notes';
+    body.append(h('div', { class: 'activity-group group-' + g.group },
+      titled ? h('h3', { class: 'activity-group-title', text: activityGroup(g.group) }) : null,
+      h('ul', { class: 'activity-list' }, rows.map(activityRow))));
+  }
+  return h('section', { class: 'activity-day' },
+    h('h2', { class: 'activity-date' },
+      h('span', { class: 'activity-daynum', text: d.num }),
+      h('span', { class: 'activity-dayname', text: d.name }),
+      h('span', { class: 'activity-month', text: d.month })),
+    body);
+}
+
+async function renderActivity(main, token) {
   setTitle();
-  const files = state.entries
-    .filter((e) => e.kind === 'file' && !e.path.startsWith(SETTINGS + '/') && fileKind(e.path, e.mime) === 'markdown')
-    .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))
-    .slice(0, 30);
-  const view = h('section', { class: 'view' }, h('h1', { class: 'view-title', text: t('recent.title') }));
-  if (!files.length) {
+  activityObserver?.disconnect();
+  if (!state.activity) {
+    state.activity = { events: [], more: true, skipped: 0 };
+    await loadActivityPage();
+    if (token !== state.renderToken) return;
+  }
+  const a = state.activity;
+  const showHidden = showHiddenActivity();
+  const toggle = h('input', { type: 'checkbox', checked: showHidden });
+  toggle.addEventListener('change', () => {
+    try { localStorage.setItem(SHOW_HIDDEN_KEY, toggle.checked ? '1' : '0'); } catch { /* not remembered */ }
+    const scroll = main.scrollTop;
+    renderActivity(main, state.renderToken).then(() => { main.scrollTop = scroll; });
+  });
+  const view = h('section', { class: 'view activity' },
+    h('div', { class: 'view-head' },
+      h('h1', { class: 'view-title', text: t('recent.title') }),
+      h('label', { class: 'activity-toggle' }, toggle, h('span', { text: t('activity.showHidden') }))));
+  const days = buildDays(a.events, state.config, { showHidden });
+  if (!a.events.length) {
     view.append(h('div', { class: 'empty' },
       h('p', { text: t('recent.empty') }),
       h('p', { class: 'muted', text: t('recent.emptyHint') })));
-  } else {
-    view.append(h('ul', { class: 'entry-list' }, files.map((e) => entryItem(e, true))));
+  }
+  if (days.length) view.append(h('div', { class: 'activity-days' }, days.map(activityDay)));
+  if (a.more) {
+    const sentinel = h('p', { class: 'muted activity-more', text: t('activity.loading') });
+    view.append(sentinel);
+    activityObserver = new IntersectionObserver(async (seen) => {
+      if (!seen.some((x) => x.isIntersecting) || a.loading) return;
+      a.loading = true;
+      activityObserver.disconnect();
+      try { await loadActivityPage(); } catch { /* shown again on the next scroll */ } finally { a.loading = false; }
+      if (token !== state.renderToken || state.activity !== a) return;
+      const scroll = main.scrollTop;
+      await renderActivity(main, token);
+      main.scrollTop = scroll;
+    }, { rootMargin: '400px' });
+    activityObserver.observe(sentinel);
+  } else if (a.skipped) {
+    view.append(h('p', { class: 'muted activity-more', text: t('activity.skipped', { count: a.skipped }) }));
   }
   main.replaceChildren(view);
 }
@@ -466,7 +689,7 @@ function renderFolder(main, path) {
   const view = h('section', { class: 'view' },
     breadcrumb(path, { isFolder: true }),
     h('div', { class: 'view-head' },
-      h('h1', { class: 'view-title', text: path === SETTINGS ? t('folder.settingsTitle') : basename(path) }),
+      tint(h('h1', { class: 'view-title', text: path === SETTINGS ? t('folder.settingsTitle') : basename(path) }), path, true),
       h('div', { class: 'view-actions' },
         actionButton(t('folder.newEntry'), () => newEntry(path)),
         actionButton(t('folder.upload'), () => pickUpload(path)),
@@ -475,6 +698,8 @@ function renderFolder(main, path) {
   if (path === SETTINGS) {
     view.append(h('p', { class: 'muted intro', text: t('folder.settingsIntro') }));
   }
+  const about = folderInfo(path, state.config.folders)?.description;
+  if (about) view.append(h('p', { class: 'muted intro', text: about }));
   if (!c.folders.length && !c.files.length) {
     view.append(h('p', { class: 'empty muted', text: t('folder.empty') }));
   }
@@ -572,6 +797,12 @@ function linkResolvers(path) {
       if (!safeImageType(target.path, state.byPath.get(target.path)?.mime)) return null;
       return fileUrl(target.path);
     },
+    resolveAudio(url) {
+      const target = resolveRef(folder, url);
+      if (!target || !target.path || target.folder) return null;
+      if (!safeAudioType(target.path, state.byPath.get(target.path)?.mime)) return null;
+      return fileUrl(target.path);
+    },
   };
 }
 
@@ -598,6 +829,18 @@ async function renderFile(main, path, token, { quiet = false } = {}) {
     state.shown = { path, keys: [entry?.rev], els: [fig] };
     loadImage(img, path, entry?.rev, entry?.mime, () => {
       if (img.isConnected) img.replaceWith(h('p', { class: 'muted', text: t('file.imageBroken') }));
+    });
+    return;
+  }
+  if (kind === 'audio') {
+    const audio = h('audio', { controls: true, class: 'audio-full' });
+    const fig = h('figure', { class: 'audio-figure' }, audio, h('figcaption', { text: basename(path) }),
+      actionButton(t('file.download', { name: basename(path) }), () => download(path)));
+    view.append(header, fig);
+    main.replaceChildren(view);
+    state.shown = { path, keys: [entry?.rev], els: [fig] };
+    loadAudio(audio, path, entry?.rev, entry?.mime, () => {
+      if (audio.isConnected) audio.replaceWith(h('p', { class: 'muted', text: t('file.audioBroken') }));
     });
     return;
   }
@@ -775,7 +1018,10 @@ async function refreshMain(changed, removed) {
   const main = $('main');
   const scroll = main.scrollTop;
   if (r.type === 'recent') {
-    renderRecent(main);
+    const token = state.renderToken;
+    await refreshActivity();
+    if (token !== state.renderToken) return;
+    await renderActivity(main, token);
     main.scrollTop = scroll;
     flashLinks(main, changed);
   } else if (r.type === 'folder') {
@@ -842,17 +1088,18 @@ function blocksOf(root) {
 
 /**
  * A comparison key per block of renderer output, in blocksOf() order. Parsed
- * in an inert <template> (no image loads); images add their revision, so a
- * replaced picture counts as a change even when the Markdown is the same.
+ * in an inert <template> (no image loads); images and audio add their
+ * revision, so a replaced file counts as a change even when the Markdown is
+ * the same.
  */
 function markdownBlockKeys(html) {
   const tpl = document.createElement('template');
   tpl.innerHTML = '<div>' + html + '</div>';
   return blocksOf(tpl.content.firstElementChild).map((el) => {
     let key = el.outerHTML;
-    for (const img of el.querySelectorAll('img[src^="/api/file?path="]')) {
+    for (const media of el.querySelectorAll('img[src^="/api/file?path="], audio[src^="/api/file?path="]')) {
       let p = '';
-      try { p = decodeURIComponent(img.getAttribute('src').slice('/api/file?path='.length)); } catch { /* keep '' */ }
+      try { p = decodeURIComponent(media.getAttribute('src').slice('/api/file?path='.length)); } catch { /* keep '' */ }
       key += '\u0000' + (state.byPath.get(p)?.rev || '');
     }
     return key;
@@ -1198,6 +1445,10 @@ function closeDrawer() {
 // ---------------------------------------------------------------------------
 
 function wireUi() {
+  const hlOf = (e) => e.target.closest?.('[data-hl]')?.dataset.hl || null;
+  document.addEventListener('mouseover', (e) => lightUp(hlOf(e)));
+  document.addEventListener('focusin', (e) => lightUp(hlOf(e)));
+  document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) lightUp(null); });
   $('unlock-form').addEventListener('submit', submitUnlock);
   $('today-btn').addEventListener('click', openToday);
   $('new-entry-btn').addEventListener('click', () => newEntry());

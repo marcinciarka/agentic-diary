@@ -22,6 +22,7 @@ import {
 } from './transcript.js';
 import { validateGlob, matchAny } from '../web/glob.js';
 import { checkMarkdown } from '../web/blocks.js';
+import { validateFolders, folderInfo } from '../web/activity.js';
 import * as git from './git.js';
 import { isAllowedProjectFile } from './hook.js';
 
@@ -75,7 +76,8 @@ Setup & maintenance
                               Run a command on decrypted copies of diary folders in a private temp dir;
                               new/changed files under --out (default: first --in) are encrypted back
   config [<key> <value>]      Show or change settings (e.g. config timezone Europe/Warsaw,
-                              config contextPinned '["topics/*.md"]')
+                              config contextPinned '["topics/*.md"]',
+                              config folders '{"topics/**": {"group": "topics", "description": "…"}}')
   settings-write <path>       Write a file inside .diary/ (instructions, theme, labels); text on stdin
                               or --text. Not pre-approved, so the owner confirms. write/append refuse .diary/
   install-hooks               Enable the pre-commit plaintext guard
@@ -526,7 +528,10 @@ function printContext(v, opts, { emit = out, budget = Infinity } = {}) {
   const entries = v.list();
   emit('\n## Folders\n\n');
   const folders = entries.filter((e) => e.kind === 'folder' && !isWithin(e.path, '.diary'));
-  emit(folders.length ? folders.map((f) => `- ${f.path}/`).join('\n') : '(none yet)');
+  emit(folders.length ? folders.map((f) => {
+    const d = folderInfo(f.path, cfg.folders)?.description;
+    return `- ${f.path}/${d ? ` — ${d}` : ''}`;
+  }).join('\n') : '(none yet)');
 
   const files = entries.filter((e) => e.kind === 'file' && isText(e.mime) && !isWithin(e.path, '.diary'));
   const byPath = new Map(files.map((e) => [e.path, e]));
@@ -1256,6 +1261,13 @@ const commands = {
       }
       for (const g of val) {
         if (g.split('/').includes('..')) throw new UsageError(`Invalid pattern "${g}": ".." is not allowed.`);
+      }
+    }
+    if (k === 'folders') {
+      try {
+        validateFolders(val);
+      } catch (e) {
+        throw new UsageError(e.message);
       }
     }
     if ((k === 'contextMaxBytes' || k === 'recentDays') && !(Number.isInteger(val) && val >= (k === 'recentDays' ? 0 : 1))) {

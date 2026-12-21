@@ -141,6 +141,12 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
     other origins. External images in entries are not fetched.
   * Decrypted files are served with `Content-Security-Policy: sandbox` and
     `nosniff`, so a malicious SVG or HTML file can't run scripts.
+  * Images and audio are shown inline only for an allow-list of types (raster
+    images; mp3, m4a, aac, wav, ogg, opus, flac, weba). The file's extension and
+    its stored type must both be on the list. The app fetches the bytes with
+    the session token and plays them from a `blob:` URL whose type it sets
+    itself, never the server's `Content-Type`. Anything else, SVG included,
+    is download-only.
   * Markdown is rendered with an escape-first renderer, so raw HTML is never
     interpreted.
   * Data blocks (```` ```diary ````, see [docs/BLOCKS.md](docs/BLOCKS.md))
@@ -151,6 +157,15 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
     allow-listed raster path as entries. Sources and rows are size-capped.
   * Live updates (`/api/events`) need the same session token; the stream ends
     when the session ends or the diary is locked.
+  * Activity timeline (`/api/activity`): the history is derived from the git
+    log of `vault/m` by decrypting old metadata blobs; the vault format is
+    unchanged. The result lives in server memory (dropped on lock) and in a
+    local cache, `.git/agentic-diary/history`, encrypted with the vault key
+    as a normal blob (kind `history`, mode 600). It is inside `.git/`, so it
+    is never committed or pushed. After a key rotation it no longer decrypts
+    and is rebuilt; blobs written under an earlier key are skipped and
+    counted. Limits: several edits between two syncs show as one, and a
+    deletion only has the date of the commit that recorded it.
   * Your own theme (`.diary/theme.css`) is applied as a constructed
     stylesheet. It can restyle the page but the CSP still blocks every
     external `url()`, font and `@import`, so a theme cannot make the browser
