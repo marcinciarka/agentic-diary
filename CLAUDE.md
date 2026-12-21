@@ -49,6 +49,12 @@ instructions are encrypted: load them with `./diary context`.
    context was shortened, or it may be stale (you or someone else wrote to
    the diary since, or the session was resumed much later). If the hook
    printed "diary locked", no key is set: see the end of this file.
+
+   Before loading the context, the hook merges diary entries that other
+   sessions left on their own branches (cloud sessions often may push only
+   to theirs). Its lines starting with "(Diary branches)" say what it merged
+   and what it could not; tell the user about anything it could not merge.
+   Without the hook, run `./diary catch-up` before `./diary context`.
 2. Write:
    - note into today's entry (adds a `## HH:MM` heading):
      ```sh
@@ -107,9 +113,11 @@ instructions are encrypted: load them with `./diary context`.
    makes a block count from that entry's date instead of today, and
    `"window": {"from": 0, "to": 3}` keeps only rows in that date range.
    Components and complete samples: [docs/BLOCKS.md](docs/BLOCKS.md).
-6. `./diary sync` — commit the encrypted vault and push. If your environment
-   only lets you push to a specific branch, commit with `./diary sync --no-push`
-   and push that branch with git as your environment requires.
+6. `./diary sync` — commit the encrypted vault and push. On a side branch
+   (e.g. a cloud session's) it pushes that branch and also tries to update
+   main; if main refuses, the next session merges the branch. If pushing
+   with sync fails in your environment, commit with `./diary sync --no-push`
+   and push your branch with git as your environment requires.
 
 Write in the owner's voice, keep their words, do not invent details, and ask
 when something is ambiguous (which day, which folder). Confirm what you saved

@@ -53,6 +53,7 @@ Organising
 Sync & web
   sync [--no-push]            Check, commit the encrypted vault and push (neutral commit message)
                               [--allow-code-changes] to accept pulled changes to the software
+  catch-up                    Merge entries from other diary branches (e.g. cloud sessions) into this one
   serve [--port P] [--host H] Run the local web app (default http://127.0.0.1:4321)
 
 Setup & maintenance
@@ -611,6 +612,20 @@ const HOOK_LIMIT = 9500;
  * the hook output limit.
  */
 function contextForHook(opts) {
+  // Merge entries other sessions left on their own branches first, so the context below includes them.
+  let lines = [];
+  try {
+    const { merged, notices } = git.catchUp(opts.vault || defaultVaultDir());
+    if (merged.length) lines.push(`Merged entries from other diary branches: ${merged.join(', ')}.`);
+    // Capped so a pile of stale branches cannot crowd out the context.
+    lines.push(...notices.slice(0, 5));
+    if (notices.length > 5) lines.push(`...and ${notices.length - 5} more; run "./diary catch-up" to see them all.`);
+  } catch (e) {
+    if (!(e instanceof git.SyncError)) lines.push(`Could not check other diary branches: ${String(e.message).split('\n')[0]}`);
+  }
+  const branchNote = lines.length ? `${lines.map((l) => `(Diary branches) ${l}`).join('\n')}\n\n` : '';
+  if (branchNote) process.stdout.write(branchNote);
+  const budget = Math.max(2000, HOOK_LIMIT - Buffer.byteLength(branchNote));
   let v;
   try {
     v = openVault(opts);
@@ -621,12 +636,12 @@ function contextForHook(opts) {
   }
   try {
     const chunks = [];
-    const { skipped } = printContext(v, opts, { emit: (t) => chunks.push(t.endsWith('\n') ? t : t + '\n'), budget: HOOK_LIMIT });
+    const { skipped } = printContext(v, opts, { emit: (t) => chunks.push(t.endsWith('\n') ? t : t + '\n'), budget });
     let text = chunks.join('');
     const more = '\n\n(This context was shortened to fit the session-start hook. Run "./diary context" for the full version.)\n';
-    if (Buffer.byteLength(text) > HOOK_LIMIT) {
+    if (Buffer.byteLength(text) > budget) {
       // Header alone too long (e.g. very long personal instructions): cut at a character boundary.
-      text = Buffer.from(text).subarray(0, HOOK_LIMIT - Buffer.byteLength(more)).toString('utf8').replace(/\uFFFD$/, '') + more;
+      text = Buffer.from(text).subarray(0, budget - Buffer.byteLength(more)).toString('utf8').replace(/\uFFFD$/, '') + more;
     } else if (skipped.length) text += more;
     process.stdout.write(text);
     out('\n(Loaded by the session-start hook. Run "./diary context" again only if this may be out of date.)');
@@ -1050,6 +1065,13 @@ const commands = {
       fixed: { 'vault.json': JSON.stringify(FORMAT, null, 2) + '\n', '.gitignore': VAULT_GITIGNORE },
       allowCodeChanges: !!opts['allow-code-changes'],
     });
+  },
+
+  async 'catch-up'(pos, opts) {
+    const { merged, notices } = git.catchUp(opts.vault || defaultVaultDir());
+    for (const n of notices) out(n);
+    if (merged.length) out(`Merged ${merged.length} diary branch(es): ${merged.join(', ')}.`);
+    else if (!notices.length) out('Diary branches: up to date.');
   },
 
   async recover(pos, opts) {

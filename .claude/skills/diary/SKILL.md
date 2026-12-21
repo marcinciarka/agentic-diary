@@ -14,7 +14,8 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
 1. **Load context:** if the conversation already holds the diary context
    from the session-start hook ("Loaded by the session-start hook"), use it
    and skip this step, unless it says it was shortened or may be stale.
-   Otherwise run `./diary context`. Read the owner's personal
+   Otherwise run `./diary catch-up`, then `./diary context`. If either says
+   a diary branch could not be merged, tell the user. Read the owner's personal
    instructions in its output and follow them (language, tone, where things go).
    If it fails because no key is set, tell the user to set `DIARY_KEY` (or
    `DIARY_KEY_FILE`, the path of a file containing the key) and stop.
@@ -53,8 +54,9 @@ files, nothing personal in commit messages, never reveal `DIARY_KEY`).
    3. If attach refuses a file in a hidden or system location, copy it to a
       normal place (e.g. `/tmp/photo.jpg`), attach that copy with `--move`,
       and delete the original if you can. Never use `--any-path` yourself.
-5. **Save:** `./diary sync`. If pushing is restricted to a particular branch in
-   this environment, use `./diary sync --no-push` and push the allowed branch.
+5. **Save:** `./diary sync`. On a side branch it also tries to update main. If
+   sync cannot push in this environment, use `./diary sync --no-push` and push
+   the allowed branch.
 6. **Report** briefly: which path(s) you wrote. Don't paste the whole entry back.
 
 ## Changing the personal instructions or settings

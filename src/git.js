@@ -190,6 +190,7 @@ export function sync(vaultDir, {
     try {
       git(root, args);
       log(`Pushed to ${hasUpstream ? 'upstream' : 'origin/' + branch}.`);
+      pushToMain(root, rel, branch, log);
       return { committed, pushed: true };
     } catch (e) {
       lastErr = e;
@@ -197,6 +198,98 @@ export function sync(vaultDir, {
     }
   }
   throw new SyncError(`git push failed: ${lastErr.stderr || lastErr.message}`);
+}
+
+/**
+ * On a side branch (e.g. a cloud session's), also fast-forward origin's main
+ * when the branch changes only the vault. Never forced; a refusal (no
+ * permission, or main moved) is only reported: the next session merges it.
+ */
+function pushToMain(root, rel, branch, log) {
+  const main = mainBranch(root);
+  if (branch === main || !tryGit(root, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${main}`])) return;
+  const changed = tryGit(root, ['diff', '--name-only', `origin/${main}...HEAD`]);
+  if (changed === null || !changed.split('\n').filter(Boolean).every((f) => f === rel || f.startsWith(rel + '/'))) return;
+  if (tryGit(root, ['push', '-q', 'origin', `HEAD:refs/heads/${main}`]) !== null) log(`Also pushed to origin/${main}.`);
+  else log(`Could not push to origin/${main} (not allowed here, or it moved on); the next session will merge this branch.`);
+}
+
+/** The remote's default branch ("main" unless origin/HEAD says otherwise). */
+export function mainBranch(root) {
+  const out = tryGit(root, ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD']);
+  return out ? out.trim().replace(/^origin\//, '') : 'main';
+}
+
+/**
+ * Merge every origin branch that has diary entries this checkout lacks (e.g. a
+ * cloud session that could only push to its own branch) into the current
+ * branch. Only branches that change nothing outside the vault are merged, with
+ * the neutral message (git's default message would contain the branch name).
+ * Never merges over unsynced vault changes. Problems become notices, not errors.
+ * @returns {{ merged: string[], notices: string[] }}
+ */
+export function catchUp(vaultDir, { fetchTimeoutMs = 10000, message = 'Update diary' } = {}) {
+  const root = fs.existsSync(vaultDir) ? (() => { try { return repoRoot(vaultDir); } catch { return null; } })() : null;
+  if (!root) throw new SyncError('The diary is not in a git repository.');
+  const rel = path.relative(root, fs.realpathSync(vaultDir)).split(path.sep).join('/') || '.';
+  const inVault = (f) => rel === '.' || f === rel || f.startsWith(rel + '/');
+  const merged = [];
+  const notices = [];
+  // A vault at the repository root would make every file "inside the vault", code and git hooks included.
+  if (rel === '.') return { merged, notices: ['The diary is the repository root, so other branches are never merged automatically.'] };
+  const gitDir = path.resolve(root, git(root, ['rev-parse', '--git-dir']).trim());
+  if (['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD'].some((m) => fs.existsSync(path.join(gitDir, m)))) {
+    return { merged, notices: ['A git rebase/merge is in progress, so entries from other diary branches were not merged.'] };
+  }
+  if (currentBranch(root) === 'HEAD') return { merged, notices: ['Detached HEAD, so entries from other diary branches were not merged.'] };
+  if (!tryGit(root, ['rev-parse', '--verify', '-q', 'HEAD'])) return { merged, notices };
+
+  try {
+    // Explicit refspec: cloud checkouts are often single-branch clones.
+    execFileSync('git', ['fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'], {
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(), timeout: fetchTimeoutMs,
+    });
+  } catch (e) {
+    const why = e.code === 'ETIMEDOUT' ? 'timed out' : String(e.stderr || e.message).trim().split('\n')[0];
+    notices.push(`Could not fetch from origin (${why}): entries written in other sessions may be missing.`);
+  }
+
+  const refs = (tryGit(root, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin']) || '')
+    .split('\n').filter((r) => r && r !== 'origin' && r !== 'origin/HEAD');
+  const ahead = refs.filter((r) => Number((tryGit(root, ['rev-list', '--count', `HEAD..${r}`]) || '0').trim()) > 0);
+  if (!ahead.length) return { merged, notices };
+  if ((tryGit(root, ['status', '--porcelain', '--', rel]) || '').trim()) {
+    notices.push(`Not merged because the diary has unsynced changes: ${ahead.join(', ')}. ` +
+      'Run "./diary sync --no-push", then "./diary catch-up".');
+    return { merged, notices };
+  }
+  const keycheck = blobHash(root, 'HEAD', `${rel}/keycheck`);
+  for (const ref of ahead) {
+    if (!tryGit(root, ['merge-base', 'HEAD', ref])) {
+      notices.push(`${ref}: not merged, no common history with this branch (a shallow clone?); merge it by hand.`);
+      continue;
+    }
+    const changed = (tryGit(root, ['diff', '--name-only', `HEAD...${ref}`]) || '').split('\n').filter(Boolean);
+    if (!changed.some(inVault)) continue; // no diary entries on it (e.g. a code feature branch)
+    const refKeycheck = blobHash(root, ref, `${rel}/keycheck`);
+    if (keycheck && refKeycheck && refKeycheck !== keycheck) {
+      // Merging would bring in blobs under another key, and sync would then refuse to push.
+      notices.push(`${ref}: not merged, it was written under a different diary key (the key was rotated). See "diary recover".`);
+      continue;
+    }
+    if (!changed.every(inVault)) {
+      notices.push(`${ref}: skipped, it changes files outside the diary.`);
+      continue;
+    }
+    try {
+      git(root, ['merge', '-q', '--no-edit', '--no-log', '-m', message, ref], dateEnv()); // --no-log: merge.log would add the branch name
+      merged.push(ref);
+    } catch {
+      tryGit(root, ['merge', '--abort']);
+      notices.push(`${ref}: could not be merged (git reported a conflict); merge it by hand.`);
+    }
+  }
+  return { merged, notices };
 }
 
 function checkBlob(root, sha, file, verifyBlob) {

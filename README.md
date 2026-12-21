@@ -215,8 +215,11 @@ Details, turning it off and deleting old transcripts:
 3. Start a session on your phone and dictate:
    `/diary <what happened>`.
 
-If the session is only allowed to push to a work branch, merge that branch
-into your main branch afterwards.
+Cloud sessions can often push only to their own work branch. You don't have
+to merge those by hand: `diary sync` also tries to update main, and every new
+session, local or cloud, first merges any branch that changes only the diary.
+If it can't merge one (for example a branch that also changes code), the
+session tells you. `./diary catch-up` does the same on demand.
 
 > **Photos from your phone:** the agent can encrypt a photo only if it
 > receives it as a file. If your client only shows images to the model, add
