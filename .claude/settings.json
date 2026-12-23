@@ -17,12 +17,25 @@
       "Bash(./diary recent:*)",
       "Bash(./diary search:*)",
       "Bash(./diary transcript --hook)",
+      "Bash(./diary check-in)",
+      "Bash(./diary catch-up)",
       "Bash(./diary check-blocks)",
       "Bash(./diary check-blocks:*)",
       "Bash(./diary mkdir:*)",
       "Bash(./diary status)",
       "Bash(./diary sync)",
       "Bash(./diary sync --no-push)"
+    ],
+    "ask": [
+      "Bash(./diary config:*)",
+      "Bash(./diary settings-write:*)",
+      "Bash(./diary run:*)",
+      "Bash(./diary rm:*)",
+      "Bash(./diary delete:*)",
+      "Bash(./diary del:*)",
+      "Bash(./diary export:*)",
+      "Bash(./diary import:*)",
+      "Bash(./diary rotate-key:*)"
     ],
     "deny": [
       "Read(./.env)",

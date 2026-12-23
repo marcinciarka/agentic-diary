@@ -252,6 +252,16 @@ export class Vault {
     return decryptBlob(this.key, 'data', id, blob);
   }
 
+  /**
+   * Delete the contents of removed or replaced files, unless a remaining file
+   * still uses them: after a git merge two files can share one data blob (the
+   * same file moved to different names on two devices).
+   */
+  _dropData(blobs) {
+    const used = new Set(this._loadMetas().map((m) => m.blob));
+    for (const b of blobs) if (!used.has(b)) fs.rmSync(this._dataFile(b), { force: true });
+  }
+
   /** Load all metadata, decrypting only what changed since last call. */
   _loadMetas() {
     const mdir = path.join(this.dir, 'm');
@@ -303,6 +313,15 @@ export class Vault {
           continue;
         }
         if (!clash) byPath.set(m.path, m);
+        continue;
+      }
+      if (clash && clash.blob === m.blob) {
+        // Both devices gave the same file this path (the same move, or both
+        // named the same conflict copy): one file, not a new conflict.
+        try {
+          this._deleteMeta(m.id);
+        } catch { /* read-only checkout: list() shows one of them */ }
+        changed = true;
         continue;
       }
       if (clash || folderPaths.has(m.path)) {
@@ -433,7 +452,7 @@ export class Vault {
       updated: t,
     };
     const id = this._replaceMeta(existing?.id, meta);
-    if (existing) fs.rmSync(this._dataFile(existing.blob), { force: true });
+    if (existing) this._dropData([existing.blob]);
     return { ...meta, id };
   }
 
@@ -523,17 +542,15 @@ export class Vault {
     if (e.kind === 'file') {
       const m = metas.find((x) => x.path === np && x.kind === 'file');
       this._deleteMeta(m.id);
-      fs.rmSync(this._dataFile(m.blob), { force: true });
+      this._dropData([m.blob]);
       return;
     }
     const inside = metas.filter((m) => isWithin(m.path, np));
     if (!recursive && inside.some((m) => m.path !== np)) {
       throw new VaultError(`Folder is not empty: ${np} (use recursive delete)`, 'notempty');
     }
-    for (const m of inside) {
-      this._deleteMeta(m.id);
-      if (m.kind === 'file') fs.rmSync(this._dataFile(m.blob), { force: true });
-    }
+    for (const m of inside) this._deleteMeta(m.id);
+    this._dropData(inside.filter((m) => m.kind === 'file').map((m) => m.blob));
   }
 
   /**

@@ -404,6 +404,23 @@ describe('recover', () => {
 });
 
 describe('attach / export safety', () => {
+  test('mv and attach refuse .diary/: only settings-write changes settings', () => {
+    const ctx = initVault();
+    run(ctx, ['write', 'x.md', '--text', 'hello']);
+    const local = path.join(tmpDir(), 'x.md');
+    fs.writeFileSync(local, 'hello');
+    const before = run(ctx, ['cat', '--raw', '.diary/instructions.md']).stdout;
+    for (const args of [
+      ['mv', 'x.md', '.diary/instructions.md', '--force'], ['mv', '.diary/instructions.md', 'y.md'], ['mv', '.diary', 'y'],
+      ['attach', local, '.diary/instructions.md', '--force'], ['attach', local, '.diary/'],
+    ]) {
+      const r = run(ctx, args);
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.stderr, /settings-write/);
+    }
+    assert.equal(run(ctx, ['cat', '--raw', '.diary/instructions.md']).stdout, before);
+  });
+
   const secretFile = (name = 'photo.jpg', content = 'SECRET-BYTES') => {
     const f = path.join(tmpDir(), name);
     fs.writeFileSync(f, content);

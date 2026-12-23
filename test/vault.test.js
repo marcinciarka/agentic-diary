@@ -794,6 +794,52 @@ describe('conflict resolution (two devices)', () => {
     assert.equal(v.stat(conflict).mime, 'text/markdown; charset=utf-8');
   });
 
+  test('a conflict copy that both devices renamed stays one copy', () => {
+    const { dirA, dirB, a, b } = twoDevices();
+    a.writeFile('day.md', buf('from device A'));
+    sleep(5);
+    b.writeFile('day.md', buf('from device B'));
+    merge(dirA, dirB);
+    merge(dirB, dirA);
+    // Only reading the diary is enough for each device to name the copy, under its own random id.
+    const names = files(a);
+    assert.deepEqual(files(b), names);
+    merge(dirA, dirB);
+    merge(dirB, dirA);
+    for (const v of [a, b]) {
+      assert.deepEqual(files(v), names);
+      assert.equal(v.readText(names.find((p) => p.startsWith('day (conflict'))), 'from device A');
+      assert.deepEqual(v.verify(), { files: 4, problems: [], orphans: [], temps: [], orphansKept: false });
+    }
+    assert.deepEqual(ls(path.join(dirA, 'm')), ls(path.join(dirB, 'm')), 'both devices keep the same one');
+  });
+
+  test('deleting, overwriting or replacing a file keeps contents that another file still uses', () => {
+    // Moved to different names on two devices: after the merge both names share one data blob.
+    const shared = () => {
+      const { vault: base, dir, key, root } = initVault();
+      base.writeFile('box/a.md', buf('only copy'));
+      const dirB = path.join(root, 'deviceB');
+      fs.cpSync(dir, dirB, { recursive: true });
+      base.move('box/a.md', 'box/b.md');
+      Vault.open(dirB, key).move('box/a.md', 'c.md');
+      merge(dir, dirB);
+      return base;
+    };
+    for (const change of [
+      (v) => v.remove('box/b.md'),
+      (v) => v.remove('box', { recursive: true }),
+      (v) => v.writeFile('box/b.md', buf('new')),
+      (v) => { v.writeFile('n.md', buf('new')); v.move('n.md', 'box/b.md', { overwrite: true }); },
+    ]) {
+      const v = shared();
+      change(v);
+      assert.equal(v.readText('c.md'), 'only copy', String(change));
+      v.remove('c.md');
+      assert.deepEqual(v.verify().orphans, [], 'deleted with the last file that uses it');
+    }
+  });
+
   test('file on one device vs folder of the same name on the other', () => {
     const { dirA, dirB, key, a, b } = twoDevices();
     a.writeFile('x', buf('a file named x'));

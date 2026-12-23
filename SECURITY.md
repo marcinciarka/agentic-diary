@@ -109,6 +109,31 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   configured as an environment variable of the cloud environment. Anyone who
   can see or use that environment can use the key. Use a personal (not shared)
   environment.
+* **Check-ins** (off until you set them up, see
+  [docs/CHECK-INS.md](docs/CHECK-INS.md)) are cloud sessions that start by
+  themselves, with nobody watching:
+  * *The key.* Every run clones the default branch and runs its code with
+    `DIARY_KEY` in the environment. **Anyone who can push to that branch can
+    get the key at the next run.** The code-change check in `diary sync` does
+    not help, because a fresh clone has nothing older to compare with. Keep the
+    repository private and to yourself, use 2FA, and pause the task if
+    something looks wrong.
+  * *What is sent.* Each run sends the diary context to the model provider and
+    leaves it in that session's log. In Claude Code this happens also when
+    nothing is due, because the session-start hook loads it first.
+  * *Injection.* A run reads the diary to find things to mention, so a pasted
+    text in an entry could try to steer it. The run instructions allow it only
+    to mention what it finds and only a few commands until you answer. Setup
+    recommends no connectors and no network beyond git. In Claude Code the
+    `ask` rules below stop it from changing your settings. Some other agents
+    run every command without asking, and there only the instructions protect
+    you. None of this is a sandbox.
+  * *Alerts* go through your agent's app, or a service you choose, to your lock
+    screen. The alerts your agent writes hold no diary content unless you allow
+    it. If its app sends notifications of its own, check what they show.
+  * *Metadata.* Pushes at the same time of day show your evening hours, that
+    you had been quiet, and when you answered. Commits from the cloud may carry
+    your GitHub name instead of the pseudonym set on your computer.
 * **Branch names, pull requests, session titles**: some agent platforms name
   branches/PRs after your first message — which is diary content. In a public
   repository those names are public. The agent instructions forbid putting
@@ -116,11 +141,18 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   prefer a **private** repository when you write from cloud sessions, and
   merge work branches without opening descriptive PRs.
 * **Agent permissions**: `.claude/settings.json` pre-approves only diary
-  commands that read or add content. `attach`, `mv`, `rm`, `export`, `run`,
-  `config`, `settings-write` and `rotate-key` still ask. Writes to `.diary/`
-  (your instructions and settings) need `settings-write`, so an injected
-  instruction in a diary entry cannot quietly rewrite the instructions
-  future sessions load. `run` executes any command it is given, so
+  commands that read or add content, or merge diary branches. `config`,
+  `settings-write`, `run`, `rm`, `export`, `import` and `rotate-key` have an
+  `ask` rule, so Claude Code asks you every time, also in auto mode. The
+  pre-approvals have no effect in Claude Code's cloud sessions. The `ask` and
+  `deny` rules do, if the session has only this repository and is not part of a
+  claude.ai project. `attach` and `mv` have neither rule: they ask, or in auto
+  mode a classifier decides. `write`, `append`, `mv` and `attach` refuse
+  `.diary/` (your instructions and settings), so an injected instruction in a
+  diary entry cannot quietly rewrite the instructions future sessions load.
+  The rules match the command as written (`./diary config …`), so they guard
+  against accidents and simple injections, not against an agent that sets out
+  to avoid them. `run` executes any command it is given, so
   pre-approving `./diary run:*` would pre-approve every command. `attach` refuses system locations (`/proc`, `/sys`,
   `/dev`, `/etc`, `/run`, also when reached through a symlink such as macOS
   `/private/etc`), hidden files and the key file unless `--any-path` is

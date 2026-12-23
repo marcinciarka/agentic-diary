@@ -171,4 +171,11 @@ describe('.claude/settings.json permissions', () => {
       assert.ok(!perms.allow.some((a) => a.startsWith(p)), p);
     }
   });
+  test('asks before commands that change settings, delete, decrypt to disk or run programs', () => {
+    // delete and del are aliases of rm; the rules match by prefix.
+    for (const c of ['config', 'settings-write', 'run', 'rm', 'delete', 'del', 'export', 'import', 'rotate-key']) {
+      assert.ok(perms.ask.includes(`Bash(./diary ${c}:*)`), c);
+    }
+    for (const c of ['check-in', 'catch-up']) assert.ok(perms.allow.includes(`Bash(./diary ${c})`), c);
+  });
 });

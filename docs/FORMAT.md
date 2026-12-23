@@ -98,7 +98,11 @@ in a moved folder), so renames, edits and folder sizes are distinguishable.
 
 Because ids are random, edits on two devices almost never touch the same file,
 so git merges cleanly. If both sides create the same path, readers keep the
-newest one at that path and rename the other to `name (conflict <id>).ext`.
+newest one at that path and rename the other to `name (conflict <id>).ext`. If
+both entries name the same data blob (both devices moved the file there, or both
+renamed the same conflict copy), readers keep only the newest entry. Two paths
+can share a data blob after a merge, so delete a blob only when no entry names
+it any more.
 
 ## Reserved paths
 

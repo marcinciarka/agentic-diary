@@ -14,7 +14,7 @@ personal instructions. Reading it requires your key and a small local web app.
  you ◀──────────── readable, editable diary ◀── ./diary serve (localhost) ◀────┘  needs DIARY_KEY
 ```
 
-![The web app showing a daily entry with a photo and an upcoming-events timeline](docs/images/hero-entry.png)
+![The web app's home page: a timeline of what was written, added and edited each day](docs/images/home.png)
 
 ## What you get
 
@@ -231,6 +231,18 @@ session tells you. `./diary catch-up` does the same on demand.
 > first message, and that is diary content. Encryption can't protect names the
 > platform generates outside the repository.
 
+### Check-ins (optional)
+
+For the days you forget to write. Once a day your agent starts a session by
+itself. If the diary has been quiet for a few days, it leaves a short note,
+alerts your phone, and saves your answer as an entry. You choose after how many
+days, between which hours, and what it looks for. It is made for Claude Code in
+the cloud, where the daily start and the alert are tested, and should work with
+other agents that can start on a schedule.
+
+Ask your agent to *set up check-ins*, or see
+[docs/CHECK-INS.md](docs/CHECK-INS.md).
+
 ## Reading: the web app
 
 ```sh
@@ -240,6 +252,8 @@ session tells you. `./diary catch-up` does the same on demand.
 Open the printed link. It signs you in, and works once within 10 minutes.
 After that, open `http://127.0.0.1:4321` and paste your key. With no `DIARY_KEY` set,
 the server starts locked and unlocks only in the browser.
+
+![The web app showing a daily entry with a photo and a list of upcoming events](docs/images/hero-entry.png)
 
 You get a folder tree, Today, search, a markdown editor with live preview,
 image paste or drag-and-drop, uploads, and move, rename and delete. Changes
@@ -260,6 +274,7 @@ rather than exposing the server.
 diary note [text]                 append a timestamped note to today's entry (or stdin)
                                   [--date YYYY-MM-DD|yesterday] [--no-time]
 diary today                       show today's entry
+diary check-in                    say whether a check-in is due (for a scheduled agent)
 diary context [--days N]          personal instructions + settings + pinned files + recent entries (for agents)
 diary write <path> [--text T]     create/replace a file from --text or stdin   [--create-only]
 diary append <path> [text]        append to a file
@@ -294,6 +309,7 @@ command, run `npm link`.
 | `contextExclude` | `[]`                                    | glob patterns of files `diary context` never prints as recent entries, e.g. `["**/*.json", "data/**"]` |
 | `contextMaxBytes` | `25000`                                | size limit for the files `diary context` prints; the oldest recent entries are skipped first |
 | `transcripts` | `{"enabled": false, "path": "transcripts/{YYYY}-{MM}-{DD}-{session}.md"}` | save encrypted Claude Code conversation transcripts; see [docs/TRANSCRIPTS.md](docs/TRANSCRIPTS.md) |
+| `checkIn`    | `{"afterDays": 2, "from": "17:00", "to": "21:00"}` | when a scheduled agent may ask you to write, optionally with `pausedUntil`; see [docs/CHECK-INS.md](docs/CHECK-INS.md) |
 | `theme`      | `default`                                   | built-in web app theme (`default`, `cozy`); see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) |
 | `folders`    | `{}`                                        | folder globs with a timeline group and a description, e.g. `{"topics/**": {"group": "topics", "description": "…"}}`; see [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md#home-page-folder-groups-and-descriptions) |
 
