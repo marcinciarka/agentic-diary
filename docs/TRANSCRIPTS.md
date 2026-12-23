@@ -20,6 +20,19 @@ Transcripts are off by default.
 the diary is locked, the command does nothing. To remove the hook itself,
 delete the `Stop` entry from `.claude/settings.json`.
 
+## Codex
+
+In the local project’s `.codex/hooks.json`, use a command hook for `Stop`
+running `"/absolute/path/to/diary" transcript --hook --codex`. Review the
+hook in Codex after editing it. The same encrypted opt-in setting applies.
+The hook reads completed UserMessage and AgentMessage items from the
+matching project session under `$CODEX_HOME/sessions` (default
+`~/.codex/sessions`). Logs without these events cannot be imported.
+Replies are labeled **GPT (Codex)**. New files use the full session ID
+because concurrent sessions can share the same first eight characters.
+An existing short-name transcript under the default template is reused
+when its header matches the full ID, even if filed under a different day.
+
 ## What is stored, and where
 
 One file per Claude Code session, by default at

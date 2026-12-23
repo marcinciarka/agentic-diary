@@ -1,7 +1,8 @@
-// Conversation transcripts: turn a Claude Code session log (JSONL) into a
-// short Markdown transcript of what the person typed and what Claude said.
+// Conversation transcripts: turn a Claude Code or Codex session log (JSONL) into a
+// short Markdown transcript of what the person typed and visible replies.
 // Pure functions, no I/O: the CLI reads the log and encrypts the result.
 
+import path from 'node:path';
 import { normalizePath, PathError, isWithin } from './paths.js';
 import { fmtTime } from './dates.js';
 
@@ -19,11 +20,11 @@ export function transcriptGlob(template) {
 }
 
 /** Diary path for a session that started on `date` (YYYY-MM-DD, local). */
-export function transcriptTarget(template, date, sessionId) {
+export function transcriptTarget(template, date, sessionId, fullId = false) {
   const [y, m, d] = date.split('-');
   const p = normalizePath(template
     .replace(/\{YYYY\}/g, y).replace(/\{MM\}/g, m).replace(/\{DD\}/g, d)
-    .replace(/\{session\}/g, sessionId.slice(0, 8)));
+    .replace(/\{session\}/g, fullId ? sessionId : sessionId.slice(0, 8)));
   if (isWithin(p, '.diary')) throw new PathError('The transcript path must be outside .diary/.');
   return p;
 }
@@ -78,7 +79,7 @@ function isMidTurnMessage(o) {
 }
 
 /**
- * Parse a Claude Code session log. Keeps text the person typed (plus [image]
+ * Parse a Claude Code or Codex session log. Keeps text the person typed (plus [image]
  * placeholders, also for messages sent mid-turn) and Claude's visible text.
  * Drops thinking, tool calls, tool results, hook output, other attachments,
  * sidechains and compaction summaries.
@@ -126,8 +127,38 @@ export function parseTranscript(jsonl) {
   return turns;
 }
 
+// Codex stores the same messages in several forms. Only completed chat
+// items distinguish human prompts from injected instructions and context.
+export function parseCodexTranscript(log, sessionId, root) {
+  const turns = [];
+  let verified = false;
+  for (const line of log.split('\n')) {
+    if (!line.trim()) continue;
+    const { type, payload, timestamp } = JSON.parse(line);
+    if (type === 'session_meta') {
+      if (payload.id !== sessionId || !path.isAbsolute(payload.cwd)) return [];
+      const cwd = path.resolve(payload.cwd);
+      if (cwd !== root && !cwd.startsWith(root + path.sep)) return [];
+      verified = true;
+      continue;
+    }
+    if (!verified || type !== 'event_msg' || payload?.type !== 'item_completed') continue;
+    const item = payload.item;
+    if (!['UserMessage', 'AgentMessage'].includes(item?.type)) continue;
+    const who = item.type === 'UserMessage' ? 'me' : 'codex';
+    const text = item.content.filter(c => ['text', 'Text'].includes(c.type) && typeof c.text === 'string')
+      .map(c => c.text).join('\n\n');
+    if (!text.trim()) continue;
+    const last = turns.at(-1);
+    if (last?.who === who) last.text += '\n\n' + text;
+    else turns.push({ who, at: timestamp, text });
+  }
+  return turns;
+}
+
 /** Markdown: header with date, local time range and session id, then the turns. */
 export function renderTranscript(turns, { sessionId, timeZone }) {
+  const agent = turns.some(t => t.who === 'codex') ? 'GPT (Codex)' : 'Claude';
   const start = fmtTime(turns[0].at, timeZone);
   const end = fmtTime(turns.at(-1).at, timeZone);
   const day = start.slice(0, 10);
@@ -135,10 +166,10 @@ export function renderTranscript(turns, { sessionId, timeZone }) {
   const lines = [
     `# Conversation ${day}, ${start.slice(11)}–${when(end)}`,
     '',
-    `Session \`${sessionId}\`, ${turns.length} turn(s), times in ${timeZone}. Claude's tool calls and their output are not kept.`,
+    `Session \`${sessionId}\`, ${turns.length} turn(s), times in ${timeZone}. ${agent}'s tool calls and their output are not kept.`,
   ];
   for (const t of turns) {
-    lines.push('', `**${t.who === 'me' ? 'Me' : 'Claude'}:** _${when(fmtTime(t.at, timeZone))}_`, '', t.text);
+    lines.push('', `**${t.who === 'me' ? 'Me' : agent}:** _${when(fmtTime(t.at, timeZone))}_`, '', t.text);
   }
   return lines.join('\n') + '\n';
 }

@@ -97,8 +97,10 @@ authenticated ciphertext (see [docs/FORMAT.md](docs/FORMAT.md)).
   runs `diary transcript --hook` after every Claude Code turn. It reads the
   session log named in the hook input, and only if that is a regular
   `.jsonl` file under `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects/`)
-  after resolving symlinks. This is the only hidden location the CLI reads
-  from. It parses the log in memory, keeps only what you typed and Claude's
+  after resolving symlinks. With `--codex` the allowed directory is instead
+  `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`). The session ID
+  and project directory are checked against the log metadata.
+  It parses the log in memory, keeps only what you typed and the agent's
   visible replies (tool calls and tool output, which hold decrypted diary
   text, are dropped), and writes it straight into the vault, encrypted. It
   writes no plaintext to disk, starts no other program, prints only a status

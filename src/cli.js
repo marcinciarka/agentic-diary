@@ -19,7 +19,7 @@ import { isText, mimeFor } from './mime.js';
 import { dayInfo, fmtTime } from './dates.js';
 import { checkInStatus, validateCheckIn, CHECK_IN_MARKER } from './checkin.js';
 import {
-  parseTranscript, renderTranscript, transcriptSettings, transcriptTarget, transcriptGlob, DEFAULT_TRANSCRIPT_PATH,
+  parseCodexTranscript, parseTranscript, renderTranscript, transcriptSettings, transcriptTarget, transcriptGlob, DEFAULT_TRANSCRIPT_PATH,
 } from './transcript.js';
 import { validateGlob, matchAny } from '../web/glob.js';
 import { checkMarkdown } from '../web/blocks.js';
@@ -67,7 +67,7 @@ Setup & maintenance
   status                      Show vault, key and git status
   verify [--fix]              Decrypt-check every blob (--fix removes orphans/temp files)
   check                       Format-only check, no key needed (used by git hook and CI)
-  transcript --hook           Save this Claude Code conversation, encrypted (Stop hook; hook JSON on stdin).
+  transcript --hook [--codex] Save this conversation, encrypted (Stop hook; hook JSON on stdin).
                               No-op unless enabled: config transcripts '{"enabled": true}'
   check-blocks [path]         Check every \`\`\`diary data block (JSON, sources, fields) with file:line
   rotate-key [--skip-broken]  Re-encrypt everything with a new key (--skip-broken drops undecryptable metadata)
@@ -670,10 +670,10 @@ function claudeProjectsDir() {
 
 /**
  * The hook's transcript_path, only if it is a regular .jsonl file under the
- * Claude Code projects folder (the one hidden location the CLI reads from).
+ * selected agent’s log directory.
  * Returns null if the file does not exist.
  */
-function claudeTranscriptFile(p) {
+function transcriptFile(p, directory) {
   if (typeof p !== 'string' || !path.isAbsolute(p) || !p.endsWith('.jsonl')) {
     throw new UsageError('transcript_path is not an absolute path to a .jsonl file; refused.');
   }
@@ -686,9 +686,9 @@ function claudeTranscriptFile(p) {
   if (!st.isFile()) throw new UsageError('transcript_path is not a regular file; refused.');
   let root;
   try {
-    root = fs.realpathSync(claudeProjectsDir());
+    root = fs.realpathSync(directory);
   } catch {
-    throw new UsageError(`transcript_path is outside ${claudeProjectsDir()}; refused.`);
+    throw new UsageError(`transcript_path is outside ${directory}; refused.`);
   }
   const real = fs.realpathSync(p);
   if (!real.startsWith(root + path.sep)) throw new UsageError(`transcript_path is outside ${root}; refused.`);
@@ -718,12 +718,26 @@ function transcriptForHook(opts) {
     if (!settings.enabled) return;
     const sessionId = input.session_id;
     if (typeof sessionId !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(sessionId)) throw new UsageError('invalid session_id; nothing saved.');
-    const file = claudeTranscriptFile(input.transcript_path);
+    const directory = opts.codex
+      ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions')
+      : claudeProjectsDir();
+    const file = transcriptFile(input.transcript_path, directory);
     if (!file) return;
     // Reads the whole log into memory each turn; fine up to a few hundred MB. Stream it if logs get bigger.
-    const turns = parseTranscript(fs.readFileSync(file, 'utf8'));
+    const log = fs.readFileSync(file, 'utf8');
+    const turns = opts.codex ? parseCodexTranscript(log, sessionId, projectRoot()) : parseTranscript(log);
     if (!turns.length) return;
-    const target = transcriptTarget(settings.path, fmtTime(turns[0].at, cfg.timezone).slice(0, 10), sessionId);
+    let target = transcriptTarget(settings.path, fmtTime(turns[0].at, cfg.timezone).slice(0, 10), sessionId, opts.codex);
+    // A manually filed conversation can have a different diary date.
+    if (opts.codex && settings.path === DEFAULT_TRANSCRIPT_PATH && !v.stat(target)) {
+      for (const { path: p, kind } of v.list()) {
+        if (kind !== 'file' || !/^transcripts\/\d{4}-\d{2}-\d{2}-/.test(p) || !p.endsWith(`-${sessionId.slice(0, 8)}.md`)) continue;
+        const previous = v.readFile(p).data;
+        const matches = previous.toString().split('\n', 3)[2]?.startsWith('Session `' + sessionId + '`,');
+        previous.fill(0);
+        if (matches) { target = p; break; }
+      }
+    }
     const data = Buffer.from(renderTranscript(turns, { sessionId, timeZone: cfg.timezone }));
     if (v.stat(target)?.kind === 'file') {
       const prev = v.readFile(target).data;
@@ -1135,7 +1149,7 @@ const commands = {
   },
 
   async transcript(pos, opts) {
-    if (!opts.hook || pos.length) throw new UsageError('Usage: diary transcript --hook  (run by the Claude Code Stop hook; hook JSON on stdin)');
+    if (!opts.hook || pos.length) throw new UsageError('Usage: diary transcript --hook [--codex] (Stop hook JSON on stdin)');
     transcriptForHook(opts);
   },
 
@@ -1382,6 +1396,7 @@ const OPTIONS = {
   'no-time': { type: 'boolean' },
   'no-push': { type: 'boolean' },
   hook: { type: 'boolean' },
+  codex: { type: 'boolean' },
   'allow-remote': { type: 'boolean' },
 };
 

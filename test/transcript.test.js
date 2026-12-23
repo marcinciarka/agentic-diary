@@ -111,6 +111,41 @@ describe('diary transcript --hook', () => {
     return { ctx, home, projects, log, run, hook, files };
   }
 
+  test('Codex Stop updates only the matching session and excludes tools and injected context', () => {
+    const s = setup();
+    const dir = path.join(s.home, 'sessions');
+    fs.mkdirSync(dir);
+    const log = path.join(dir, 'rollout.jsonl');
+    const hook = (id, file = log) => s.run(['transcript', '--hook', '--codex'], {
+      env: { CODEX_HOME: s.home },
+      input: JSON.stringify({ session_id: id, transcript_path: file }),
+    });
+    const message = (type, text) => ({ type: 'event_msg', timestamp: at(1), payload: {
+      type: 'item_completed', item: { type, content: [{ type: 'text', text }] },
+    } });
+    const write = (id, cwd = process.cwd()) => fs.writeFileSync(log, [
+      { type: 'session_meta', payload: { id, cwd } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'SECRET' } },
+      message('UserMessage', 'hello'), message('CommandExecution', 'SECRET'),
+      message('AgentMessage', 'welcome'),
+    ].map(row => JSON.stringify(row)).join('\n'));
+    write(SESSION, s.home);
+    assert.equal(hook(SESSION).stdout, '');
+    write(SESSION);
+    assert.match(hook(SESSION, s.log).stderr, /refused/);
+    assert.equal(hook(SESSION + '2').stdout, '');
+    assert.match(hook(SESSION).stdout, /saved .*2 turns/);
+    assert.match(hook(SESSION).stdout, /up to date/);
+    fs.appendFileSync(log, '\n' + JSON.stringify(message('UserMessage', 'again')));
+    assert.match(hook(SESSION).stdout, /saved .*3 turns/);
+    const saved = s.run(['cat', '--raw', s.files()[0].path]).stdout;
+    assert.match(saved, /hello.*GPT \(Codex\).*welcome.*again/s);
+    assert.doesNotMatch(saved, /SECRET/);
+    write(SESSION + '2');
+    assert.match(hook(SESSION + '2').stdout, /saved/);
+    assert.equal(s.files().length, 2);
+  });
+
   test('saves an encrypted transcript, prints no content, and a second run changes nothing', () => {
     const s = setup();
     const r1 = s.hook();
